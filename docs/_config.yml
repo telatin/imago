@@ -9,8 +9,8 @@ version:     "1.0.0"
 
 # Set baseurl to /repo-name when deploying as a GitHub project page.
 # Leave empty for user/org pages or custom domains.
-baseurl: ""
-url:     ""
+baseurl: "/imago"
+url:     "https://telatin.github.io"
 
 permalink:   /:basename/
 
