@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Usage · imago</title>
+  <meta name="description" content="imago builds corpus-level spaced-word frequency matrices from DNA sequences and converts each position into a weighted score — turning biology into navigable signal for repeat detection and comparative genomics.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+
+  <div class="layout">
+
+    <!-- ── Sidebar ───────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-inner">
+
+        <div class="sidebar-logo">
+          <a href="/">imago</a>
+          <span class="sidebar-version">v1.0.0</span>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <a href="/"
+             >
+            Introduction
+          </a>
+          <a href="/concepts/"
+             >
+            Concepts
+          </a>
+          <a href="/usage/"
+             class="active">
+            Usage
+          </a>
+          <a href="/tutorial/"
+             >
+            Tutorial
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          MIT licence · Nim 2.2+<br>
+          <a href="https://github.com/" target="_blank" rel="noopener">GitHub ↗</a>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- ── Content ───────────────────────────────────── -->
+    <main class="content" id="content">
+      <div class="content-inner">
+        <h1 id="usage">Usage</h1>
+
+<h2 id="installation">Installation</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Prerequisites: Nim ≥ 2.0, Nimble</span>
+nimble <span class="nb">install </span>cligen readfx malebolgia
+
+<span class="c"># Release build (recommended)</span>
+nim c <span class="nt">-d</span>:release <span class="nt">-o</span>:imago imago.nim
+
+<span class="c"># Custom thread-pool size (compile-time constant)</span>
+nim c <span class="nt">-d</span>:release <span class="nt">-d</span>:ThreadPoolSize<span class="o">=</span>16 <span class="nt">-o</span>:imago imago.nim
+</code></pre></div></div>
+
+<h2 id="getting-help">Getting help</h2>
+
+<p>Every subcommand exposes its own <code class="language-plaintext highlighter-rouge">--help</code>:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago <span class="nt">--help</span>          <span class="c"># list all subcommands</span>
+imago build <span class="nt">--help</span>    <span class="c"># options for 'build'</span>
+imago score <span class="nt">--help</span>    <span class="c"># options for 'score'</span>
+<span class="c"># … etc.</span>
+</code></pre></div></div>
+
+<hr />
+
+<h2 id="subcommands">Subcommands</h2>
+
+<h3 id="imago-list"><code class="language-plaintext highlighter-rouge">imago list</code></h3>
+
+<p>Enumerate reverse-symmetric spaced-word patterns without building anything.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago list <span class="o">[</span>options]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Short</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--def</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-d</code></td>
+      <td><code class="language-plaintext highlighter-rouge">8</code></td>
+      <td>Defined positions (even)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--undef</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-u</code></td>
+      <td><code class="language-plaintext highlighter-rouge">4</code></td>
+      <td>Gap positions (even)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--maxPat</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-m</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Limit output (0 = all)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--locked</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-l</code></td>
+      <td><code class="language-plaintext highlighter-rouge">true</code></td>
+      <td>Only full-length patterns</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--patFile</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-p</code></td>
+      <td>—</td>
+      <td>Load patterns from file instead</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--lengths</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">false</code></td>
+      <td>Also print pattern length column</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Standard 10-pattern ensemble</span>
+imago list <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6
+
+<span class="c"># Show lengths too</span>
+imago list <span class="nt">--def</span> 8 <span class="nt">--undef</span> 4 <span class="nt">--lengths</span>
+
+<span class="c"># Load a custom pattern file (tab-separated: id TAB pattern)</span>
+imago list <span class="nt">--patFile</span> my_patterns.txt
+</code></pre></div></div>
+
+<hr />
+
+<h3 id="imago-build"><code class="language-plaintext highlighter-rouge">imago build</code></h3>
+
+<p>Build spaced-word frequency matrices from a FASTA or FASTQ corpus. Accepts plain or gzip-compressed files.</p>
+
+<p>Sequences are loaded into memory once; all patterns are then counted <strong>in parallel</strong> using a thread pool. Matrices are written to <code class="language-plaintext highlighter-rouge">&lt;out-dir&gt;/&lt;pattern&gt;.imago</code>.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago build <span class="o">[</span>options] input.fa <span class="o">[</span>input2.fa ...]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Short</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outDir</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-o</code></td>
+      <td><code class="language-plaintext highlighter-rouge">matrices</code></td>
+      <td>Output directory</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--def</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-d</code></td>
+      <td><code class="language-plaintext highlighter-rouge">8</code></td>
+      <td>Defined positions</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--undef</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-u</code></td>
+      <td><code class="language-plaintext highlighter-rouge">4</code></td>
+      <td>Gap positions</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--maxPat</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-m</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Maximum patterns (0 = all)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--locked</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-l</code></td>
+      <td><code class="language-plaintext highlighter-rouge">true</code></td>
+      <td>Only full-length patterns</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--strand</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-s</code></td>
+      <td><code class="language-plaintext highlighter-rouge">single</code></td>
+      <td><code class="language-plaintext highlighter-rouge">single</code> or <code class="language-plaintext highlighter-rouge">double</code></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--patFile</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-p</code></td>
+      <td>—</td>
+      <td>Load patterns from file</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--jobs</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-j</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Parallel jobs (0 = pool size)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--verbose</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-v</code></td>
+      <td><code class="language-plaintext highlighter-rouge">false</code></td>
+      <td>Log each matrix path</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Basic: 10 patterns, single strand</span>
+imago build genome.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6
+
+<span class="c"># Multiple files, double strand, custom output directory</span>
+imago build <span class="k">*</span>.fa <span class="nt">--strand</span> double <span class="nt">--out-dir</span> mat/
+
+<span class="c"># Debug mode: sequential, one pattern at a time</span>
+imago build genome.fa <span class="nt">--jobs</span> 1 <span class="nt">--verbose</span>
+
+<span class="c"># Custom pattern file</span>
+imago build corpus.fa <span class="nt">--patFile</span> patterns.txt
+</code></pre></div></div>
+
+<div class="note">
+<p><strong>Memory note:</strong> all input sequences are loaded into RAM before counting begins. For chromosome-scale inputs (&gt; 1 GB) consider splitting by chromosome and running imago on each separately, then combining matrices.</p>
+</div>
+
+<hr />
+
+<h3 id="imago-score"><code class="language-plaintext highlighter-rouge">imago score</code></h3>
+
+<p>Score sequences against previously built matrices to produce image vectors.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago score <span class="o">[</span>options] input.fa <span class="o">[</span>input2.fa ...]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Short</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--matrixDir</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-m</code></td>
+      <td><code class="language-plaintext highlighter-rouge">matrices</code></td>
+      <td>Directory of <code class="language-plaintext highlighter-rouge">.imago</code> files</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outDir</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-o</code></td>
+      <td><code class="language-plaintext highlighter-rouge">vectors</code></td>
+      <td>Output directory</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outFmt</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">float</code></td>
+      <td><code class="language-plaintext highlighter-rouge">float</code>, <code class="language-plaintext highlighter-rouge">tsv</code>, or <code class="language-plaintext highlighter-rouge">bedgraph</code></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--average</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-a</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Moving-average window (0 = off)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--chrom</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-c</code></td>
+      <td><code class="language-plaintext highlighter-rouge">chr1</code></td>
+      <td>Chromosome name for bedGraph headers</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--minLen</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Skip sequences shorter than this</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--normalize</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-n</code></td>
+      <td><code class="language-plaintext highlighter-rouge">true</code></td>
+      <td>Divide by valid-window count</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--verbose</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-v</code></td>
+      <td><code class="language-plaintext highlighter-rouge">false</code></td>
+      <td>Log each output path</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Default: binary float vectors</span>
+imago score query.fa <span class="nt">--matrix-dir</span> matrices/
+
+<span class="c"># TSV, with 50-base moving average</span>
+imago score query.fa <span class="nt">--out-fmt</span> tsv <span class="nt">--average</span> 50
+
+<span class="c"># bedGraph for IGV, specifying chromosome name</span>
+imago score chr4.fa <span class="nt">--out-fmt</span> bedgraph <span class="nt">--chrom</span> chr4
+
+<span class="c"># Skip short sequences (useful with fragmented assemblies)</span>
+imago score assembly.fa <span class="nt">--min-len</span> 1000
+</code></pre></div></div>
+
+<hr />
+
+<h3 id="imago-run"><code class="language-plaintext highlighter-rouge">imago run</code></h3>
+
+<p>Combined build + score pipeline. Sequences are loaded once, all matrices are built in parallel in memory, then sequences are scored. No intermediate matrix files are written to disk.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago run <span class="o">[</span>options] input.fa <span class="o">[</span>input2.fa ...]
+</code></pre></div></div>
+
+<p>Accepts all options from both <code class="language-plaintext highlighter-rouge">build</code> and <code class="language-plaintext highlighter-rouge">score</code> (except <code class="language-plaintext highlighter-rouge">--matrix-dir</code>).</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Extra option</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outDir</code></td>
+      <td><code class="language-plaintext highlighter-rouge">output</code></td>
+      <td>Output directory for vectors</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outFmt</code></td>
+      <td><code class="language-plaintext highlighter-rouge">float</code></td>
+      <td>Output format</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--jobs</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Parallel jobs for counting phase</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># All in one — 10 patterns, TSV output</span>
+imago run corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-fmt</span> tsv
+
+<span class="c"># Double strand, bedGraph, 100-base smoothing</span>
+imago run genome.fa <span class="nt">--strand</span> double <span class="nt">--out-fmt</span> bedgraph <span class="nt">--average</span> 100
+</code></pre></div></div>
+
+<div class="tip">
+<p>For large corpora that need to be re-scored against different queries, use <code>imago build</code> + <code>imago score</code> separately — build once, score many times.</p>
+</div>
+
+<hr />
+
+<h3 id="imago-info"><code class="language-plaintext highlighter-rouge">imago info</code></h3>
+
+<p>Print metadata stored inside one or more <code class="language-plaintext highlighter-rouge">.imago</code> matrix files.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago info matrices/<span class="k">*</span>.imago
+</code></pre></div></div>
+
+<p>Example output:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>matrices/OOO------OOO.imago
+  pattern      : OOO------OOO
+  def / undef  : 6 / 6
+  total length : 12
+  strand       : single
+  valid windows: 169857
+  matrix dim   : 64 × 64  (4^3)
+  row storage  : square (single-strand)
+</code></pre></div></div>
+
+<hr />
+
+<h3 id="imago-regions"><code class="language-plaintext highlighter-rouge">imago regions</code></h3>
+
+<p>Find over-represented regions in an image vector and extract or mask them.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago regions <span class="o">[</span>options]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Short</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--vectorFile</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-v</code></td>
+      <td>—</td>
+      <td>Binary <code class="language-plaintext highlighter-rouge">.float</code> vector (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--fastaFile</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-f</code></td>
+      <td>—</td>
+      <td>Matching FASTA sequence (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--threshold</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-t</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0.5</code></td>
+      <td>Score threshold to enter a region</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--minLen</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-l</code></td>
+      <td><code class="language-plaintext highlighter-rouge">50</code></td>
+      <td>Minimum region length (bp)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--gapMax</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-g</code></td>
+      <td><code class="language-plaintext highlighter-rouge">5</code></td>
+      <td>Max low-scoring bases before closing region</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--edge</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-e</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0</code></td>
+      <td>Extend each region by this many bases</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--purity</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-p</code></td>
+      <td><code class="language-plaintext highlighter-rouge">80.0</code></td>
+      <td>Min % of positions above threshold</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--mode</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-m</code></td>
+      <td><code class="language-plaintext highlighter-rouge">repeat</code></td>
+      <td><code class="language-plaintext highlighter-rouge">repeat</code> (FASTA out) or <code class="language-plaintext highlighter-rouge">filter</code> (mask)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--maskChar</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">N</code></td>
+      <td>Masking character for <code class="language-plaintext highlighter-rouge">filter</code> mode</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Extract high-scoring regions as FASTA</span>
+imago regions <span class="nt">-v</span> vectors/seq.float <span class="nt">-f</span> seq.fa <span class="nt">--threshold</span> 0.6
+
+<span class="c"># Mask regions with N (soft-masking would use --mask-char x)</span>
+imago regions <span class="nt">-v</span> vectors/seq.float <span class="nt">-f</span> seq.fa <span class="nt">--mode</span> filter
+
+<span class="c"># More lenient: shorter min-len, larger gap tolerance</span>
+imago regions <span class="nt">-v</span> vectors/seq.float <span class="nt">-f</span> seq.fa <span class="se">\</span>
+  <span class="nt">--threshold</span> 0.4 <span class="nt">--min-len</span> 20 <span class="nt">--gap-max</span> 20
+</code></pre></div></div>
+
+<hr />
+
+<h3 id="imago-compare"><code class="language-plaintext highlighter-rouge">imago compare</code></h3>
+
+<p>Build log-ratio matrices between two corpus matrix directories. For each pattern present in both, computes <code class="language-plaintext highlighter-rouge">log(freq_A(w) / freq_B(w))</code> with pseudocount smoothing.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago compare <span class="nt">--srcA</span> &lt;<span class="nb">dir</span><span class="o">&gt;</span> <span class="nt">--srcB</span> &lt;<span class="nb">dir</span><span class="o">&gt;</span> <span class="o">[</span>options]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--srcA</code></td>
+      <td>—</td>
+      <td>Matrices for corpus A (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--srcB</code></td>
+      <td>—</td>
+      <td>Matrices for corpus B (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--outDir</code></td>
+      <td><code class="language-plaintext highlighter-rouge">logratio</code></td>
+      <td>Output directory</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--pseudo</code></td>
+      <td><code class="language-plaintext highlighter-rouge">0.1</code></td>
+      <td>Pseudocount fraction</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--verbose</code></td>
+      <td><code class="language-plaintext highlighter-rouge">false</code></td>
+      <td>Log each output path</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Compare repeat-rich vs unique-sequence matrices</span>
+imago compare <span class="nt">--srcA</span> repeats/ <span class="nt">--srcB</span> unique/ <span class="nt">--out-dir</span> logratio/
+
+<span class="c"># Then score sequences with the log-ratio matrices</span>
+imago score query.fa <span class="nt">--matrix-dir</span> logratio/
+</code></pre></div></div>
+
+<hr />
+
+<h3 id="imago-hist"><code class="language-plaintext highlighter-rouge">imago hist</code></h3>
+
+<p>Print a histogram of values in a binary <code class="language-plaintext highlighter-rouge">.float</code> image vector. Useful for choosing a good <code class="language-plaintext highlighter-rouge">--threshold</code> for <code class="language-plaintext highlighter-rouge">imago regions</code>.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago hist <span class="o">[</span>options]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Short</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--vectorFile</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-v</code></td>
+      <td>—</td>
+      <td>Binary <code class="language-plaintext highlighter-rouge">.float</code> file (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--bins</code></td>
+      <td><code class="language-plaintext highlighter-rouge">-b</code></td>
+      <td><code class="language-plaintext highlighter-rouge">20</code></td>
+      <td>Number of histogram bins</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--maxVal</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">1.0</code></td>
+      <td>Upper bound of histogram range</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago hist <span class="nt">-v</span> vectors/seq.float <span class="nt">--bins</span> 30 <span class="nt">--max-val</span> 0.001
+</code></pre></div></div>
+
+<p>Output is a TSV with columns <code class="language-plaintext highlighter-rouge">bin_lo</code>, <code class="language-plaintext highlighter-rouge">bin_hi</code>, <code class="language-plaintext highlighter-rouge">count</code>, <code class="language-plaintext highlighter-rouge">freq</code>.</p>
+
+<hr />
+
+<h3 id="imago-poisson"><code class="language-plaintext highlighter-rouge">imago poisson</code></h3>
+
+<p>Print the theoretical Poisson distribution of spaced-word counts for a given genome size and pattern configuration. Useful for choosing thresholds analytically before looking at real data.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago poisson <span class="o">[</span>options]
+</code></pre></div></div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Default</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--genomeLen</code></td>
+      <td>—</td>
+      <td>Genome length in base pairs (required)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--def</code></td>
+      <td><code class="language-plaintext highlighter-rouge">8</code></td>
+      <td>Defined positions</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--strand</code></td>
+      <td><code class="language-plaintext highlighter-rouge">single</code></td>
+      <td><code class="language-plaintext highlighter-rouge">single</code> or <code class="language-plaintext highlighter-rouge">double</code></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--steps</code></td>
+      <td><code class="language-plaintext highlighter-rouge">50</code></td>
+      <td>Number of k values to print</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Human genome, 8 defined positions, double strand</span>
+imago poisson <span class="nt">--genome-len</span> 3000000000 <span class="nt">--def</span> 8 <span class="nt">--strand</span> double
+
+<span class="c"># Small genome, 6 defined positions</span>
+imago poisson <span class="nt">--genome-len</span> 120000000 <span class="nt">--def</span> 6 <span class="nt">--steps</span> 20
+</code></pre></div></div>
+
+<p>The λ value (expected count per word) is printed as a header comment.</p>
+
+<hr />
+
+<h2 id="output-formats">Output formats</h2>
+
+<h3 id="float-default"><code class="language-plaintext highlighter-rouge">float</code> (default)</h3>
+
+<p>Raw binary little-endian <code class="language-plaintext highlighter-rouge">float32</code> values, one per sequence position, no header. Compatible with any tool that reads flat float arrays. File extension: <code class="language-plaintext highlighter-rouge">.float</code>.</p>
+
+<h3 id="tsv"><code class="language-plaintext highlighter-rouge">tsv</code></h3>
+
+<p>Tab-separated text with a header row: <code class="language-plaintext highlighter-rouge">pos\t&lt;sequence_name&gt;</code>. One row per position. Easy to load with <code class="language-plaintext highlighter-rouge">pandas.read_csv()</code>, R <code class="language-plaintext highlighter-rouge">read.tsv()</code>, or AWK. File extension: <code class="language-plaintext highlighter-rouge">.tsv</code>.</p>
+
+<h3 id="bedgraph"><code class="language-plaintext highlighter-rouge">bedgraph</code></h3>
+
+<p>UCSC bedGraph format: <code class="language-plaintext highlighter-rouge">chrom start end value</code>, one entry per non-zero position. Compatible with IGV, UCSC genome browser, and <code class="language-plaintext highlighter-rouge">bedGraphToBigWig</code>. Use <code class="language-plaintext highlighter-rouge">--chrom</code> to set the chromosome name. File extension: <code class="language-plaintext highlighter-rouge">.bedgraph</code>.</p>
+
+<hr />
+
+<h2 id="parallelism">Parallelism</h2>
+
+<p>The counting phase in <code class="language-plaintext highlighter-rouge">imago build</code> and <code class="language-plaintext highlighter-rouge">imago run</code> is parallelised across patterns using <a href="https://github.com/Araq/malebolgia">malebolgia</a>’s structured thread pool.</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>Patterns:  P1  P2  P3  P4  P5  P6  P7  P8  P9  P10
+Threads:   ─── ─── ─── ─── ─── ─── ─── ─── ┐
+                                              └─ P9, P10 queue
+</code></pre></div></div>
+
+<p>The pool size defaults to 8 at compile time. Override with:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>nim c <span class="nt">-d</span>:release <span class="nt">-d</span>:ThreadPoolSize<span class="o">=</span>24 <span class="nt">-o</span>:imago imago.nim
+</code></pre></div></div>
+
+<p>Use <code class="language-plaintext highlighter-rouge">--jobs 1</code> for sequential execution (useful for benchmarking or debugging a single pattern at a time). CPU time is the same; wall-clock time scales with the number of cores available.</p>
+
+      </div>
+    </main>
+
+  </div>
+
+  <!-- Mobile nav toggle -->
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+    <span class="menu-icon"></span>
+  </button>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <script>
+    (function () {
+      var toggle  = document.getElementById('menuToggle');
+      var sidebar = document.getElementById('sidebar');
+      var overlay = document.getElementById('sidebarOverlay');
+
+      function open() {
+        sidebar.classList.add('open');
+        overlay.classList.add('visible');
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.classList.add('open');
+      }
+      function close() {
+        sidebar.classList.remove('open');
+        overlay.classList.remove('visible');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.classList.remove('open');
+      }
+
+      toggle.addEventListener('click', function () {
+        sidebar.classList.contains('open') ? close() : open();
+      });
+      overlay.addEventListener('click', close);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') close();
+      });
+    })();
+  </script>
+
+</body>
+</html>

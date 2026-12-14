@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% if page.title %}{{ page.title }} · {{ site.title }}{% else %}{{ site.title }} — {{ site.tagline }}{% endif %}</title>
+  <meta name="description" content="{% if page.description %}{{ page.description }}{% else %}{{ site.description }}{% endif %}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}">
+</head>
+<body>
+
+  <div class="layout">
+
+    <!-- ── Sidebar ───────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-inner">
+
+        <div class="sidebar-logo">
+          <a href="{{ '/' | relative_url }}">imago</a>
+          <span class="sidebar-version">v{{ site.version }}</span>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <a href="{{ '/' | relative_url }}"
+             {% if page.url == '/' or page.url == '/index.html' %}class="active"{% endif %}>
+            Introduction
+          </a>
+          <a href="{{ '/concepts/' | relative_url }}"
+             {% if page.url contains 'concepts' %}class="active"{% endif %}>
+            Concepts
+          </a>
+          <a href="{{ '/usage/' | relative_url }}"
+             {% if page.url contains 'usage' %}class="active"{% endif %}>
+            Usage
+          </a>
+          <a href="{{ '/tutorial/' | relative_url }}"
+             {% if page.url contains 'tutorial' %}class="active"{% endif %}>
+            Tutorial
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          MIT licence · Nim 2.2+<br>
+          <a href="https://github.com/" target="_blank" rel="noopener">GitHub ↗</a>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- ── Content ───────────────────────────────────── -->
+    <main class="content" id="content">
+      <div class="content-inner">
+        {{ content }}
+      </div>
+    </main>
+
+  </div>
+
+  <!-- Mobile nav toggle -->
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+    <span class="menu-icon"></span>
+  </button>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <script>
+    (function () {
+      var toggle  = document.getElementById('menuToggle');
+      var sidebar = document.getElementById('sidebar');
+      var overlay = document.getElementById('sidebarOverlay');
+
+      function open() {
+        sidebar.classList.add('open');
+        overlay.classList.add('visible');
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.classList.add('open');
+      }
+      function close() {
+        sidebar.classList.remove('open');
+        overlay.classList.remove('visible');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.classList.remove('open');
+      }
+
+      toggle.addEventListener('click', function () {
+        sidebar.classList.contains('open') ? close() : open();
+      });
+      overlay.addEventListener('click', close);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') close();
+      });
+    })();
+  </script>
+
+</body>
+</html>

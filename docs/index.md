@@ -1,0 +1,97 @@
+---
+layout: default
+title: Introduction
+---
+
+<div class="hero">
+  <p class="hero-eyebrow">sequence analysis · bioinformatics</p>
+  <h1 class="hero-title">imago</h1>
+  <p class="hero-lead">Spaced-word image vectors for DNA sequences</p>
+  <p class="hero-body">
+    imago builds corpus-level frequency models from DNA using gapped patterns,
+    then encodes each sequence position as a weighted score — turning biology
+    into navigable signal for repeat detection, comparative genomics, and more.
+  </p>
+  <div class="cta-row">
+    <a href="tutorial/" class="btn btn-primary">Get started →</a>
+    <a href="concepts/" class="btn btn-ghost">Learn the concepts</a>
+  </div>
+</div>
+
+## What is imago?
+
+**imago** is a command-line tool for building *spaced-word image vectors* from DNA sequence data. Where a plain k-mer counter treats each contiguous window of bases as an indivisible unit, imago uses **gapped patterns** — strings of defined positions (`O`) and gaps (`-`) such as `OO--O--O--OO` — to capture signal across non-adjacent bases simultaneously. This makes the resulting frequency models more sensitive to biologically meaningful structure, particularly in repetitive DNA.
+
+For each sequence in a corpus, imago slides every pattern across every position and accumulates how often each combination of bases at the defined positions is seen. The resulting **frequency matrix** is a corpus-level model of spaced-word usage. Any new sequence can then be scored against this model: position _i_ of the output vector holds the average corpus frequency of the spaced words centered at _i_, aggregated over all patterns. The output is a floating-point **image vector** — one value per base, ready for downstream visualisation, peak calling, or comparative analysis.
+
+<div class="feature-grid">
+  <div class="feature-card">
+    <div class="feature-icon">◈</div>
+    <h3>Spaced-word models</h3>
+    <p>Capture signal across non-contiguous base positions using gapped patterns, avoiding information loss from homopolymer runs and low-complexity regions.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">⚡</div>
+    <h3>Parallel by default</h3>
+    <p>Each pattern's counting pass is fully independent. imago runs all patterns simultaneously using a thread pool, with near-linear speedup on multi-core machines.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">⬡</div>
+    <h3>Modern output</h3>
+    <p>Write raw binary float vectors, TSV tables, or UCSC bedGraph files ready for IGV, deepTools, and standard bioinformatics pipelines.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">↔</div>
+    <h3>Double-strand aware</h3>
+    <p>Canonical-word folding collapses a word and its reverse complement to a single matrix cell, halving storage and counting each biological event once.</p>
+  </div>
+</div>
+
+## Install
+
+imago is written in [Nim](https://nim-lang.org) and distributed as source. Build it in one step with Nimble:
+
+```bash
+# Install dependencies
+nimble install cligen readfx malebolgia
+
+# Build
+nim c -d:release -o:imago imago.nim
+```
+
+To control the thread-pool size at compile time (default is 8):
+
+```bash
+nim c -d:release -d:ThreadPoolSize=16 -o:imago imago.nim
+```
+
+## Quick example
+
+```bash
+# See all available patterns for def=6, undef=6
+imago list --def 6 --undef 6
+
+# Build frequency matrices from a FASTA corpus (parallel)
+imago build corpus.fa --def 6 --undef 6 --out-dir matrices/
+
+# Score query sequences → TSV image vectors
+imago score query.fa --matrix-dir matrices/ --out-fmt tsv --out-dir vectors/
+
+# Or do both in a single command (in-memory, no disk matrices)
+imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
+```
+
+<div class="nav-cards">
+  <a href="concepts/" class="nav-card">
+    <h3>Concepts →</h3>
+    <p>Spaced words, reverse-symmetric patterns, frequency matrices, image vectors, and applications.</p>
+  </a>
+  <a href="usage/" class="nav-card">
+    <h3>Usage →</h3>
+    <p>Complete CLI reference for all nine subcommands and every option.</p>
+  </a>
+  <a href="tutorial/" class="nav-card">
+    <h3>Tutorial →</h3>
+    <p>Step-by-step walkthrough from raw FASTA to repeat-annotated output.</p>
+  </a>
+</div>

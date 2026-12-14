@@ -1,0 +1,32 @@
+title:       imago
+tagline:     Spaced-word image vectors for DNA sequences
+description: >-
+  imago builds corpus-level spaced-word frequency matrices from DNA
+  sequences and converts each position into a weighted score — turning
+  biology into navigable signal for repeat detection and comparative
+  genomics.
+version:     "1.0.0"
+
+# Set baseurl to /repo-name when deploying as a GitHub project page.
+# Leave empty for user/org pages or custom domains.
+baseurl: ""
+url:     ""
+
+permalink:   /:basename/
+
+markdown:    kramdown
+kramdown:
+  input:                GFM
+  syntax_highlighter:   rouge
+  syntax_highlighter_opts:
+    css_class: highlight
+    block:
+      line_numbers: false
+
+highlighter: rouge
+
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - "*.nimble"
+  - "*.nim"

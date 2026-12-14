@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Introduction · imago</title>
+  <meta name="description" content="imago builds corpus-level spaced-word frequency matrices from DNA sequences and converts each position into a weighted score — turning biology into navigable signal for repeat detection and comparative genomics.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+
+  <div class="layout">
+
+    <!-- ── Sidebar ───────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-inner">
+
+        <div class="sidebar-logo">
+          <a href="/">imago</a>
+          <span class="sidebar-version">v1.0.0</span>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <a href="/"
+             class="active">
+            Introduction
+          </a>
+          <a href="/concepts/"
+             >
+            Concepts
+          </a>
+          <a href="/usage/"
+             >
+            Usage
+          </a>
+          <a href="/tutorial/"
+             >
+            Tutorial
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          MIT licence · Nim 2.2+<br>
+          <a href="https://github.com/" target="_blank" rel="noopener">GitHub ↗</a>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- ── Content ───────────────────────────────────── -->
+    <main class="content" id="content">
+      <div class="content-inner">
+        <div class="hero">
+  <p class="hero-eyebrow">sequence analysis · bioinformatics</p>
+  <h1 class="hero-title">imago</h1>
+  <p class="hero-lead">Spaced-word image vectors for DNA sequences</p>
+  <p class="hero-body">
+    imago builds corpus-level frequency models from DNA using gapped patterns,
+    then encodes each sequence position as a weighted score — turning biology
+    into navigable signal for repeat detection, comparative genomics, and more.
+  </p>
+  <div class="cta-row">
+    <a href="tutorial/" class="btn btn-primary">Get started →</a>
+    <a href="concepts/" class="btn btn-ghost">Learn the concepts</a>
+  </div>
+</div>
+
+<h2 id="what-is-imago">What is imago?</h2>
+
+<p><strong>imago</strong> is a command-line tool for building <em>spaced-word image vectors</em> from DNA sequence data. Where a plain k-mer counter treats each contiguous window of bases as an indivisible unit, imago uses <strong>gapped patterns</strong> — strings of defined positions (<code class="language-plaintext highlighter-rouge">O</code>) and gaps (<code class="language-plaintext highlighter-rouge">-</code>) such as <code class="language-plaintext highlighter-rouge">OO--O--O--OO</code> — to capture signal across non-adjacent bases simultaneously. This makes the resulting frequency models more sensitive to biologically meaningful structure, particularly in repetitive DNA.</p>
+
+<p>For each sequence in a corpus, imago slides every pattern across every position and accumulates how often each combination of bases at the defined positions is seen. The resulting <strong>frequency matrix</strong> is a corpus-level model of spaced-word usage. Any new sequence can then be scored against this model: position <em>i</em> of the output vector holds the average corpus frequency of the spaced words centered at <em>i</em>, aggregated over all patterns. The output is a floating-point <strong>image vector</strong> — one value per base, ready for downstream visualisation, peak calling, or comparative analysis.</p>
+
+<div class="feature-grid">
+  <div class="feature-card">
+    <div class="feature-icon">◈</div>
+    <h3>Spaced-word models</h3>
+    <p>Capture signal across non-contiguous base positions using gapped patterns, avoiding information loss from homopolymer runs and low-complexity regions.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">⚡</div>
+    <h3>Parallel by default</h3>
+    <p>Each pattern's counting pass is fully independent. imago runs all patterns simultaneously using a thread pool, with near-linear speedup on multi-core machines.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">⬡</div>
+    <h3>Modern output</h3>
+    <p>Write raw binary float vectors, TSV tables, or UCSC bedGraph files ready for IGV, deepTools, and standard bioinformatics pipelines.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">↔</div>
+    <h3>Double-strand aware</h3>
+    <p>Canonical-word folding collapses a word and its reverse complement to a single matrix cell, halving storage and counting each biological event once.</p>
+  </div>
+</div>
+
+<h2 id="install">Install</h2>
+
+<p>imago is written in <a href="https://nim-lang.org">Nim</a> and distributed as source. Build it in one step with Nimble:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Install dependencies</span>
+nimble <span class="nb">install </span>cligen readfx malebolgia
+
+<span class="c"># Build</span>
+nim c <span class="nt">-d</span>:release <span class="nt">-o</span>:imago imago.nim
+</code></pre></div></div>
+
+<p>To control the thread-pool size at compile time (default is 8):</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>nim c <span class="nt">-d</span>:release <span class="nt">-d</span>:ThreadPoolSize<span class="o">=</span>16 <span class="nt">-o</span>:imago imago.nim
+</code></pre></div></div>
+
+<h2 id="quick-example">Quick example</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># See all available patterns for def=6, undef=6</span>
+imago list <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6
+
+<span class="c"># Build frequency matrices from a FASTA corpus (parallel)</span>
+imago build corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-dir</span> matrices/
+
+<span class="c"># Score query sequences → TSV image vectors</span>
+imago score query.fa <span class="nt">--matrix-dir</span> matrices/ <span class="nt">--out-fmt</span> tsv <span class="nt">--out-dir</span> vectors/
+
+<span class="c"># Or do both in a single command (in-memory, no disk matrices)</span>
+imago run corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-fmt</span> bedgraph
+</code></pre></div></div>
+
+<div class="nav-cards">
+  <a href="concepts/" class="nav-card">
+    <h3>Concepts →</h3>
+    <p>Spaced words, reverse-symmetric patterns, frequency matrices, image vectors, and applications.</p>
+  </a>
+  <a href="usage/" class="nav-card">
+    <h3>Usage →</h3>
+    <p>Complete CLI reference for all nine subcommands and every option.</p>
+  </a>
+  <a href="tutorial/" class="nav-card">
+    <h3>Tutorial →</h3>
+    <p>Step-by-step walkthrough from raw FASTA to repeat-annotated output.</p>
+  </a>
+</div>
+
+      </div>
+    </main>
+
+  </div>
+
+  <!-- Mobile nav toggle -->
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+    <span class="menu-icon"></span>
+  </button>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <script>
+    (function () {
+      var toggle  = document.getElementById('menuToggle');
+      var sidebar = document.getElementById('sidebar');
+      var overlay = document.getElementById('sidebarOverlay');
+
+      function open() {
+        sidebar.classList.add('open');
+        overlay.classList.add('visible');
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.classList.add('open');
+      }
+      function close() {
+        sidebar.classList.remove('open');
+        overlay.classList.remove('visible');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.classList.remove('open');
+      }
+
+      toggle.addEventListener('click', function () {
+        sidebar.classList.contains('open') ? close() : open();
+      });
+      overlay.addEventListener('click', close);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') close();
+      });
+    })();
+  </script>
+
+</body>
+</html>

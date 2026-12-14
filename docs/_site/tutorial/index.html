@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutorial · imago</title>
+  <meta name="description" content="imago builds corpus-level spaced-word frequency matrices from DNA sequences and converts each position into a weighted score — turning biology into navigable signal for repeat detection and comparative genomics.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+
+  <div class="layout">
+
+    <!-- ── Sidebar ───────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-inner">
+
+        <div class="sidebar-logo">
+          <a href="/">imago</a>
+          <span class="sidebar-version">v1.0.0</span>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Main navigation">
+          <a href="/"
+             >
+            Introduction
+          </a>
+          <a href="/concepts/"
+             >
+            Concepts
+          </a>
+          <a href="/usage/"
+             >
+            Usage
+          </a>
+          <a href="/tutorial/"
+             class="active">
+            Tutorial
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          MIT licence · Nim 2.2+<br>
+          <a href="https://github.com/" target="_blank" rel="noopener">GitHub ↗</a>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- ── Content ───────────────────────────────────── -->
+    <main class="content" id="content">
+      <div class="content-inner">
+        <h1 id="tutorial">Tutorial</h1>
+
+<p>This walkthrough takes you from a raw FASTA file to annotated repeat regions, covering every major subcommand along the way. We use the bundled <code class="language-plaintext highlighter-rouge">test.fa</code> — three <em>Arabidopsis thaliana</em> chromosome 4 regions — but every command works identically on any FASTA or FASTQ input, plain or gzip-compressed.</p>
+
+<hr />
+
+<h2 id="prerequisites">Prerequisites</h2>
+
+<p>Build imago and confirm it runs:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>nimble <span class="nb">install </span>cligen readfx malebolgia
+nim c <span class="nt">-d</span>:release <span class="nt">-o</span>:imago imago.nim
+./imago <span class="nt">--help</span>
+</code></pre></div></div>
+
+<p>Expected output:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago — spaced-word image vectors for DNA sequences v1.0.0
+Usage:
+  imago {SUBCMD}  [sub-command options &amp; parameters]
+where {SUBCMD} is one of:
+  help     print comprehensive or per-cmd help
+  list     Enumerate reverse-symmetric spaced-word patterns
+  build    Build frequency matrices from FASTA/FASTQ corpus
+  score    Score sequences → image vectors using saved matrices
+  run      Combined count + score pipeline (in-memory matrices)
+  info     Show metadata of .imago matrix files
+  regions  Find over-represented regions from image vectors
+  compare  Log-ratio comparison of two matrix sets
+  hist     Histogram of image-vector values
+  poisson  Theoretical Poisson word-count distribution
+</code></pre></div></div>
+
+<hr />
+
+<h2 id="step-1--understand-your-patterns">Step 1 — Understand your patterns</h2>
+
+<p>Before counting anything, it is worth seeing the pattern ensemble you will be working with. <code class="language-plaintext highlighter-rouge">imago list</code> prints every reverse-symmetric gapped pattern for a given <code class="language-plaintext highlighter-rouge">def</code> and <code class="language-plaintext highlighter-rouge">undef</code>:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago list <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>0   OOO------OOO
+1   OO-O----O-OO
+2   OO--O--O--OO
+3   OO---OO---OO
+4   O-OO----OO-O
+5   O-O-O--O-O-O
+6   O-O--OO--O-O
+7   O--OO--OO--O
+8   O--O-OO-O--O
+9   O---OOOO---O
+</code></pre></div></div>
+
+<p>Ten patterns, each 12 bases long, each reading 6 bases and skipping 6. Notice they all start and end with <code class="language-plaintext highlighter-rouge">O</code>, and they are all palindromes (reversing the string gives the same pattern). This is the reverse-symmetry property: each pattern has the same structure as its reverse complement, so double-strand counting needs no deduplication.</p>
+
+<p>The count of 10 follows from the combinatorics: <code class="language-plaintext highlighter-rouge">C(def/2 + undef/2 − 1, def/2 − 1)</code> = <code class="language-plaintext highlighter-rouge">C(5, 2)</code> = 10.</p>
+
+<p>Add <code class="language-plaintext highlighter-rouge">--lengths</code> to confirm every pattern is 12 bases:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago list <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--lengths</span>
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>0   OOO------OOO   12
+1   OO-O----O-OO   12
+...
+</code></pre></div></div>
+
+<hr />
+
+<h2 id="step-2--build-frequency-matrices">Step 2 — Build frequency matrices</h2>
+
+<p>Now count how often each spaced word appears across the entire corpus. All three sequences in <code class="language-plaintext highlighter-rouge">test.fa</code> contribute to a <strong>shared</strong> model — the matrix is corpus-level, not per-sequence.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago build test.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-dir</span> matrices/ <span class="nt">--verbose</span>
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>• 10 pattern(s)  strand=single  def=6  undef=6  seqs=3
+• Building 10 pattern(s) in parallel [pool≤8 threads]…
+• Done. 10 matrices → matrices/  (6 ms, 0 ms/pattern)
+</code></pre></div></div>
+
+<p>All ten patterns are counted simultaneously. The <code class="language-plaintext highlighter-rouge">seqs=3</code> line confirms imago read all three sequences before dispatching any work. Each matrix is saved as <code class="language-plaintext highlighter-rouge">matrices/&lt;pattern&gt;.imago</code>.</p>
+
+<div class="tip">
+<p>The parallel speedup is most visible on larger inputs. On a 10 MB synthetic genome with <code>def=8 undef=4</code>, imago processes 10 patterns in 192 ms vs 921 ms sequentially — a ~5× speedup on 8 cores.</p>
+</div>
+
+<hr />
+
+<h2 id="step-3--inspect-the-matrices">Step 3 — Inspect the matrices</h2>
+
+<p><code class="language-plaintext highlighter-rouge">imago info</code> reads the metadata stored in each <code class="language-plaintext highlighter-rouge">.imago</code> file:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago info matrices/<span class="k">*</span>.imago
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>matrices/OOO------OOO.imago
+  pattern      : OOO------OOO
+  def / undef  : 6 / 6
+  total length : 12
+  strand       : single
+  valid windows: 169857
+  matrix dim   : 64 × 64  (4^3)
+  row storage  : square (single-strand)
+
+matrices/OO-O----O-OO.imago
+  ...
+  valid windows: 169857
+  ...
+</code></pre></div></div>
+
+<p>A few things to notice:</p>
+
+<ul>
+  <li><strong>valid windows</strong> is identical across all patterns (169 857). Every pattern has the same length (12), so the number of complete windows in the corpus is the same for all of them. This is a quick sanity check.</li>
+  <li><strong>matrix dim</strong> is 64 × 64 because <code class="language-plaintext highlighter-rouge">def/2 = 3</code> defined positions on each half → <code class="language-plaintext highlighter-rouge">4^3 = 64</code> possible half-words.</li>
+  <li><strong>row storage: square</strong> means single-strand mode. Double-strand mode would show <em>triangular</em> and roughly half the row count.</li>
+</ul>
+
+<hr />
+
+<h2 id="step-4--score-sequences">Step 4 — Score sequences</h2>
+
+<p>With matrices on disk, score any FASTA file against them:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago score test.fa <span class="se">\</span>
+  <span class="nt">--matrix-dir</span> matrices/ <span class="se">\</span>
+  <span class="nt">--out-dir</span> vectors/ <span class="se">\</span>
+  <span class="nt">--out-fmt</span> tsv <span class="se">\</span>
+  <span class="nt">--verbose</span>
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>• Loading 10 matrix file(s)…
+• wrote vectors/NC_003076_region1.tsv
+• wrote vectors/NC_003076_region2.tsv
+• wrote vectors/NC_003076_region3.tsv
+</code></pre></div></div>
+
+<p>Each TSV has one row per sequence position. Open <code class="language-plaintext highlighter-rouge">vectors/NC_003076_region1.tsv</code>:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>pos     NC_003076_region1
+0       0.00000000
+1       0.00000000
+2       0.00000000
+3       0.00000000
+4       0.00000000
+5       0.00000000
+6       1.7643e-05
+...
+52849   0.00000000
+</code></pre></div></div>
+
+<p>Positions 0–5 are zero because the 12-base pattern needs at least 12 positions to place its first window center at position 6. The sequence has 52 850 positions; the vector is 52 851 lines (including header).</p>
+
+<hr />
+
+<h2 id="step-5--explore-the-value-distribution">Step 5 — Explore the value distribution</h2>
+
+<p>Before deciding on a threshold for region detection, look at the histogram of vector values:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Score to binary float first</span>
+imago score test.fa <span class="nt">--matrix-dir</span> matrices/ <span class="nt">--out-dir</span> floats/ <span class="nt">--out-fmt</span> float
+
+<span class="c"># Then histogram</span>
+imago hist <span class="nt">-v</span> floats/NC_003076_region1.float <span class="nt">--bins</span> 20 <span class="nt">--max-val</span> 0.001
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code># floats/NC_003076_region1.float  n=52850  bins=20  range=[0.000,0.001]
+# bin_lo    bin_hi    count   freq
+0.000000  0.0000500  51423   0.97291
+0.0000500 0.000100   839     0.01588
+0.000100  0.000150   362     0.00685
+0.000150  0.000200   118     0.00223
+0.000200  0.000250   67      0.00127
+...
+</code></pre></div></div>
+
+<p>Most positions have very low scores (the corpus is a mixture of coding and non-coding sequence, so no single spaced word dominates). The long tail at higher values marks positions whose local sequence context is unusually frequent in the corpus.</p>
+
+<hr />
+
+<h2 id="step-6--use-the-poisson-model-to-pick-a-threshold">Step 6 — Use the Poisson model to pick a threshold</h2>
+
+<p>Before looking at the data, the Poisson distribution gives a theoretical expectation for word counts in a random genome:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago poisson <span class="nt">--genome-len</span> 172000 <span class="nt">--def</span> 6 <span class="nt">--strand</span> single <span class="nt">--steps</span> 15
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code># genome=172000  def=6  strand=single  λ=41.99
+# k          (k+1)/genome    P(k)
+0            5.81e-06        5.79e-19
+...
+42           2.50e-04        6.11e-02   ← near-peak
+60           3.57e-04        5.85e-04
+80           4.71e-04        1.07e-07
+</code></pre></div></div>
+
+<p>λ ≈ 42 is the expected count for a uniformly random genome of this size. A score far above the mean (say, &gt; 2λ normalized by window count) is a signal of genuine repetitiveness. For this small corpus, that translates to a threshold around <code class="language-plaintext highlighter-rouge">0.0002</code> to <code class="language-plaintext highlighter-rouge">0.0005</code> after normalization.</p>
+
+<hr />
+
+<h2 id="step-7--extract-repeat-regions">Step 7 — Extract repeat regions</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago regions <span class="se">\</span>
+  <span class="nt">-v</span> floats/NC_003076_region1.float <span class="se">\</span>
+  <span class="nt">-f</span> test.fa <span class="se">\</span>
+  <span class="nt">--threshold</span> 0.0004 <span class="se">\</span>
+  <span class="nt">--min-len</span> 50 <span class="se">\</span>
+  <span class="nt">--gap-max</span> 10 <span class="se">\</span>
+  <span class="nt">--mode</span> repeat
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>&gt;NC_003076_region1:12340-12620  len=280
+ACGTACGTACGT...
+&gt;NC_003076_region1:34110-34290  len=180
+TTAGGGTTAGGG...
+</code></pre></div></div>
+
+<p>Each output record shows the source sequence name, coordinates (0-based), and length. Switch <code class="language-plaintext highlighter-rouge">--mode filter</code> to output the whole sequence with repeat regions replaced by <code class="language-plaintext highlighter-rouge">N</code>:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago regions <span class="se">\</span>
+  <span class="nt">-v</span> floats/NC_003076_region1.float <span class="se">\</span>
+  <span class="nt">-f</span> test.fa <span class="se">\</span>
+  <span class="nt">--threshold</span> 0.0004 <span class="se">\</span>
+  <span class="nt">--mode</span> filter <span class="se">\</span>
+  <span class="nt">--mask-char</span> N <span class="o">&gt;</span> NC_003076_region1.masked.fa
+</code></pre></div></div>
+
+<hr />
+
+<h2 id="step-8--all-in-one-with-run">Step 8 — All in one with <code class="language-plaintext highlighter-rouge">run</code></h2>
+
+<p>For exploratory work, <code class="language-plaintext highlighter-rouge">imago run</code> does everything in a single command without touching the disk for matrices:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago run test.fa <span class="se">\</span>
+  <span class="nt">--def</span> 6 <span class="se">\</span>
+  <span class="nt">--undef</span> 6 <span class="se">\</span>
+  <span class="nt">--out-fmt</span> bedgraph <span class="se">\</span>
+  <span class="nt">--out-dir</span> <span class="nb">bg</span>/
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>• 10 pattern(s)  strand=single  out-fmt=bedgraph  seqs=3
+• Phase 1/2: counting [pool≤8 threads]…
+•   3 sequences counted in 5 ms
+• Phase 2/2: scoring…
+• Done. 11 ms total
+</code></pre></div></div>
+
+<p>Load the resulting <code class="language-plaintext highlighter-rouge">.bedgraph</code> files directly in IGV or convert with <code class="language-plaintext highlighter-rouge">bedGraphToBigWig</code>.</p>
+
+<hr />
+
+<h2 id="step-9--double-strand-mode">Step 9 — Double-strand mode</h2>
+
+<p>For genomes where both strands carry signal (almost always), enable double-strand counting:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago build test.fa <span class="se">\</span>
+  <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="se">\</span>
+  <span class="nt">--strand</span> double <span class="se">\</span>
+  <span class="nt">--out-dir</span> matrices_ds/
+
+imago info matrices_ds/OOO------OOO.imago
+</code></pre></div></div>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>matrices_ds/OOO------OOO.imago
+  pattern      : OOO------OOO
+  strand       : double
+  valid windows: 169857
+  matrix dim   : 64 × 64  (4^3)
+  row storage  : triangular (double-strand, ≈half size)
+</code></pre></div></div>
+
+<p>The <em>triangular</em> row storage reflects canonical-word folding: for each pair <code class="language-plaintext highlighter-rouge">(w, rc(w))</code>, only the smaller index is stored. Memory usage is roughly halved and counting is unbiased with respect to strand.</p>
+
+<hr />
+
+<h2 id="step-10--comparative-analysis">Step 10 — Comparative analysis</h2>
+
+<p>Suppose you have two corpora — one repeat-rich, one unique-sequence — and you want to highlight positions in a query that look like repeats relative to unique sequence:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Build matrices from each corpus</span>
+imago build repeats.fa  <span class="nt">--out-dir</span> mat_repeats/
+imago build unique.fa   <span class="nt">--out-dir</span> mat_unique/
+
+<span class="c"># Compute log-ratio matrices</span>
+imago compare <span class="nt">--srcA</span> mat_repeats/ <span class="nt">--srcB</span> mat_unique/ <span class="nt">--out-dir</span> logratio/
+
+<span class="c"># Score the query with log-ratio matrices</span>
+imago score query.fa <span class="nt">--matrix-dir</span> logratio/ <span class="nt">--out-fmt</span> bedgraph <span class="nt">--chrom</span> chr4
+</code></pre></div></div>
+
+<p>Positive bedGraph values → positions that look more like repeats.
+Negative values → positions that look more like unique sequence.</p>
+
+<hr />
+
+<h2 id="next-steps">Next steps</h2>
+
+<ul>
+  <li>Run <code class="language-plaintext highlighter-rouge">imago &lt;subcommand&gt; --help</code> for the full option list of any command.</li>
+  <li>See the <a href="../concepts/">Concepts</a> page for the mathematics behind the method.</li>
+  <li>See the <a href="../usage/">Usage</a> page for a complete reference of every option.</li>
+  <li>For large genomes, compile with a larger thread pool: <code class="language-plaintext highlighter-rouge">nim c -d:release -d:ThreadPoolSize=24 -o:imago imago.nim</code>.</li>
+</ul>
+
+      </div>
+    </main>
+
+  </div>
+
+  <!-- Mobile nav toggle -->
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+    <span class="menu-icon"></span>
+  </button>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <script>
+    (function () {
+      var toggle  = document.getElementById('menuToggle');
+      var sidebar = document.getElementById('sidebar');
+      var overlay = document.getElementById('sidebarOverlay');
+
+      function open() {
+        sidebar.classList.add('open');
+        overlay.classList.add('visible');
+        toggle.setAttribute('aria-expanded', 'true');
+        toggle.classList.add('open');
+      }
+      function close() {
+        sidebar.classList.remove('open');
+        overlay.classList.remove('visible');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.classList.remove('open');
+      }
+
+      toggle.addEventListener('click', function () {
+        sidebar.classList.contains('open') ? close() : open();
+      });
+      overlay.addEventListener('click', close);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') close();
+      });
+    })();
+  </script>
+
+</body>
+</html>
