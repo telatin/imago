@@ -4,6 +4,7 @@ title: Introduction
 ---
 
 <div class="hero">
+  <img src="{{ '/logo-imago.svg' | relative_url }}" alt="imago logo" width="200" style="margin-bottom:1rem">
   <p class="hero-eyebrow">sequence analysis · bioinformatics</p>
   <h1 class="hero-title">imago</h1>
   <p class="hero-lead">Spaced-word image vectors for DNA sequences</p>
