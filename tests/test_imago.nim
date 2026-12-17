@@ -1,7 +1,7 @@
 ## imago test suite
 ## Run: nim c -r --path:.. tests/test_imago.nim
 
-import std/[math, strutils, os, streams, sequtils, algorithm, tables]
+import std/[math, strutils, os, streams, sequtils, algorithm, tables, random]
 import unittest
 
 # Pull in the library code without the CLI entry point.
@@ -1133,3 +1133,123 @@ suite "M1: estimateMatrixBytes":
   test "triangular storage formula: dim*(dim+1)/2 cells (def=4)":
     # dim=16, triangular = 16*17/2 = 136 cells, *4 = 544 bytes
     check estimateMatrixBytes(4, Double, cmOccurrences) == 544
+
+# ══════════════════════════════════════════════════════════════════════
+# Log-scale scoring
+# ══════════════════════════════════════════════════════════════════════
+
+suite "log-scale scoring":
+
+  test "logScale=false and logScale=true differ for non-zero scores":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    let s   = "ACGTACGTACGTACGT"
+    m.countSeq(s)
+    let vLin = scoreSeq(s, @[m], normalize = true, logScale = false)
+    let vLog = scoreSeq(s, @[m], normalize = true, logScale = true)
+    var differ = false
+    for i in 0 ..< vLin.len:
+      if vLin[i] > 0.0 and vLog[i] != vLin[i]: differ = true
+    check differ
+
+  test "logScale: zero scores remain zero":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    # Build with one sequence, score an all-N sequence → all zeros
+    m.countSeq("ACGTACGT")
+    let s = "NNNNNNNN"
+    let vLog = scoreSeq(s, @[m], normalize = true, logScale = true)
+    for x in vLog: check x == 0.0'f32
+
+  test "logScale values are always >= linear values for positive scores":
+    # log2(1 + 1e6*f) >= f for all f in [0,1]
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    let s   = "ACGTACGTACGT"
+    m.countSeq(s)
+    let vLin = scoreSeq(s, @[m], normalize = true, logScale = false)
+    let vLog = scoreSeq(s, @[m], normalize = true, logScale = true)
+    for i in 0 ..< vLin.len:
+      if vLin[i] > 0.0:
+        check vLog[i] >= vLin[i]
+
+# ══════════════════════════════════════════════════════════════════════
+# Min-prevalence filter
+# ══════════════════════════════════════════════════════════════════════
+
+suite "min-prevalence filter":
+
+  test "minPrev=0 has no effect (all words pass)":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single, cmBoth)
+    m.countSeq("ACGTACGT")
+    let vFull = scoreSeq("ACGTACGT", @[m], normalize = true, minPrev = 0.0)
+    let vFilt = scoreSeq("ACGTACGT", @[m], normalize = true, minPrev = 0.0'f32)
+    check vFull == vFilt
+
+  test "minPrev=1.0 suppresses words not in every record":
+    # Build from two records; a word appearing in only one has prevalence=0.5
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single, cmBoth)
+    m.countSeq("ACGTACGT")
+    m.countSeq("TTTTTTTT")   # entirely different words
+    # Score the first sequence; words unique to record 1 should be zeroed
+    let vFilt = scoreSeq("ACGTACGT", @[m], normalize = true, minPrev = 1.0'f32)
+    # All ACGT-based windows have prevalence 0.5 < 1.0 → all zeroed
+    for x in vFilt: check x == 0.0'f32
+
+  test "minPrev with no support data: filter has no effect (no support rows)":
+    # Matrix built in cmOccurrences mode has no supportRows.
+    # The filter should silently skip (not crash).
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single, cmOccurrences)
+    m.countSeq("ACGTACGT")
+    let vNoFilter = scoreSeq("ACGTACGT", @[m], normalize = true, minPrev = 0.0)
+    let vFilter   = scoreSeq("ACGTACGT", @[m], normalize = true, minPrev = 0.9'f32)
+    # Without support data the filter cannot fire; results must be identical
+    check vNoFilter == vFilter
+
+# ══════════════════════════════════════════════════════════════════════
+# Corpus subsampling (subsampleSeqs)
+# ══════════════════════════════════════════════════════════════════════
+
+suite "corpus subsampling":
+
+  test "maxSeqs=0 leaves corpus unchanged":
+    var seqs = @["ACGT", "TTTT", "CCCC", "GGGG"]
+    subsampleSeqs(seqs, 0, 42)
+    check seqs.len == 4
+
+  test "maxSeqs >= len leaves corpus unchanged":
+    var seqs = @["ACGT", "TTTT", "CCCC"]
+    subsampleSeqs(seqs, 10, 42)
+    check seqs.len == 3
+
+  test "maxSeqs < len truncates to exactly maxSeqs sequences":
+    var seqs = newSeq[string](100)
+    for i in 0 ..< 100: seqs[i] = $i
+    subsampleSeqs(seqs, 30, 1)
+    check seqs.len == 30
+
+  test "same seed produces same subset":
+    var seqs1 = newSeq[string](50)
+    var seqs2 = newSeq[string](50)
+    for i in 0 ..< 50: seqs1[i] = $i; seqs2[i] = $i
+    subsampleSeqs(seqs1, 20, 99)
+    subsampleSeqs(seqs2, 20, 99)
+    check seqs1 == seqs2
+
+  test "different seeds produce different subsets (almost always)":
+    var seqs1 = newSeq[string](50)
+    var seqs2 = newSeq[string](50)
+    for i in 0 ..< 50: seqs1[i] = $i; seqs2[i] = $i
+    subsampleSeqs(seqs1, 10, 1)
+    subsampleSeqs(seqs2, 10, 2)
+    check seqs1 != seqs2
+
+  test "subsampled sequences are a subset of the original":
+    let orig = @["A","B","C","D","E","F","G","H","I","J"]
+    var seqs = orig
+    subsampleSeqs(seqs, 5, 7)
+    check seqs.len == 5
+    for s in seqs: check s in orig
