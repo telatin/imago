@@ -12,7 +12,7 @@
 ## Build:   nim c -d:release -o:imago imago.nim
 ## Install: nimble install cligen readfx
 
-import std/[strutils, strformat, math, streams, sequtils, os, terminal, times]
+import std/[strutils, strformat, math, streams, sequtils, sets, os, terminal, times]
 import readfx
 import cligen
 import malebolgia
@@ -30,12 +30,16 @@ func makeEncTable(): array[256, int8] =
 
 const BASE_ENC = makeEncTable()
 
+const IMAGO_VERSION = "1.0.0"
+
 # ══════════════════════════════════════════════════════════════════════
 # Pattern
 # ══════════════════════════════════════════════════════════════════════
 
 type
   StrandMode = enum Single = "single", Double = "double"
+  CountMode  = enum cmOccurrences = "occurrences", cmPresence = "presence", cmBoth = "both"
+  Metric     = enum mAbundance = "abundance", mPrevalence = "prevalence", mMultiplicity = "multiplicity"
 
   Pattern = object
     positions: seq[int]  ## defined-position offsets; len = def
@@ -137,10 +141,17 @@ type
   Matrix = ref object
     dim:          int
     rows:         seq[seq[uint32]]
-    revcomp:      seq[int]      ## rc lookup for half-words (len = dim)
+    supportRows:  seq[seq[uint32]]  ## per-word record count (presence/both mode)
+    revcomp:      seq[int]          ## rc lookup for half-words (len = dim)
     validWindows: int64
+    nRecords:     int64             ## eligible records (len >= patLen)
     pat:          Pattern
     strand:       StrandMode
+    countMode:    CountMode
+    ## provenance (v3)
+    imagoVersion: string            ## software version that built this matrix
+    inputPaths:   seq[string]       ## corpus file paths
+    baseCounts:   array[5, int64]   ## A(0) C(1) G(2) T(3) other(4) from corpus
 
 func buildRcTable(halfDef: int): seq[int] =
   ## Reverse-complement index for half-words of halfDef bases.
@@ -153,10 +164,12 @@ func buildRcTable(halfDef: int): seq[int] =
       tmp = tmp shr 2
     result[w] = rc
 
-func newMatrix(pat: Pattern; strand: StrandMode): Matrix =
+func newMatrix(pat: Pattern; strand: StrandMode; countMode = cmOccurrences): Matrix =
   new result
-  result.pat    = pat
-  result.strand = strand
+  result.pat          = pat
+  result.strand       = strand
+  result.countMode    = countMode
+  result.imagoVersion = IMAGO_VERSION
   let half = pat.def div 2
   let dim  = 1 shl (2 * half)
   result.dim     = dim
@@ -166,6 +179,9 @@ func newMatrix(pat: Pattern; strand: StrandMode): Matrix =
     for r in 0 ..< dim: result.rows[r] = newSeq[uint32](dim)
   else:
     for r in 0 ..< dim: result.rows[r] = newSeq[uint32](result.revcomp[r] + 1)
+  if countMode != cmOccurrences:
+    result.supportRows = newSeq[seq[uint32]](dim)
+    for r in 0 ..< dim: result.supportRows[r] = newSeq[uint32](result.rows[r].len)
 
 func encodeWord(s: string; start: int; positions: seq[int]): int =
   ## Encode a spaced word; returns -1 on any non-ACGT base.
@@ -191,12 +207,28 @@ func getCell(m: Matrix; word: int): (int, int) =
 
 proc countSeq(m: Matrix; s: string) =
   let plen = m.pat.patLen
+  # Accumulate nucleotide composition for the whole sequence (provenance).
+  for ch in s:
+    let b = BASE_ENC[int ch]
+    if b >= 0: m.baseCounts[b].inc
+    else:      m.baseCounts[4].inc
+  if s.len < plen: return
+  m.nRecords.inc
+  let trackPresence = m.countMode != cmOccurrences
+  var seen: HashSet[int]
+  if trackPresence: seen = initHashSet[int]()
   for start in 0 .. s.len - plen:
     let word = encodeWord(s, start, m.pat.positions)
     if word < 0: continue
     m.validWindows.inc
     let (r, c) = m.getCell(word)
-    if m.rows[r][c] < high(uint32): m.rows[r][c].inc
+    if m.countMode != cmPresence:
+      if m.rows[r][c] < high(uint32): m.rows[r][c].inc
+    if trackPresence:
+      let key = r * m.dim + c
+      if key notin seen:
+        seen.incl(key)
+        if m.supportRows[r][c] < high(uint32): m.supportRows[r][c].inc
 
 func queryWord(m: Matrix; s: string; start: int): float32 =
   let word = encodeWord(s, start, m.pat.positions)
@@ -204,9 +236,32 @@ func queryWord(m: Matrix; s: string; start: int): float32 =
   let (r, c) = m.getCell(word)
   if c < m.rows[r].len: float32(m.rows[r][c]) else: 0.0
 
+func queryMetric(m: Matrix; s: string; start: int; metric: Metric): float32 =
+  ## Query a word score using the specified metric.
+  ## For mAbundance: raw occurrence count (use scoreSeq with normalize for C/N).
+  ## For mPrevalence: R/M  — fraction of records containing this word.
+  ## For mMultiplicity: C/R — mean copies per supporting record.
+  let word = encodeWord(s, start, m.pat.positions)
+  if word < 0: return 0.0
+  let (r, c) = m.getCell(word)
+  if c >= m.rows[r].len: return 0.0
+  case metric
+  of mAbundance:
+    result = float32(m.rows[r][c])
+  of mPrevalence:
+    if m.nRecords > 0 and m.supportRows.len > 0:
+      result = float32(m.supportRows[r][c]) / float32(m.nRecords)
+  of mMultiplicity:
+    if m.supportRows.len > 0:
+      let sup = m.supportRows[r][c]
+      if sup > 0: result = float32(m.rows[r][c]) / float32(sup)
+
 # ── binary I/O ──────────────────────────────────────────────────────
 
-const MAGIC = "IMAGO\x01\x00\x00"   # 8-byte file magic
+const MAGIC_V1 = "IMAGO\x01\x00\x00"   # v1: occurrence counts only
+const MAGIC_V2 = "IMAGO\x02\x00\x00"   # v2: adds prevalence/nRecords
+const MAGIC_V3 = "IMAGO\x03\x00\x00"   # v3: adds provenance (version, paths, composition)
+const MAGIC    = MAGIC_V3
 
 proc saveMatrix(m: Matrix; path: string) =
   let f = newFileStream(path, fmWrite)
@@ -223,13 +278,35 @@ proc saveMatrix(m: Matrix; path: string) =
   for row in m.rows:
     f.write(uint32 row.len)
     for c in row: f.write(c)
+  # v2 extensions: prevalence data
+  f.write(uint8(ord(m.countMode)))
+  f.write(m.nRecords)
+  let hasSup = uint8(if m.supportRows.len > 0: 1 else: 0)
+  f.write(hasSup)
+  if hasSup == 1:
+    for row in m.supportRows:
+      f.write(uint32 row.len)
+      for c in row: f.write(c)
+  # v3 extensions: provenance
+  let ver = m.imagoVersion
+  f.write(uint8 ver.len)
+  if ver.len > 0: f.writeData(ver[0].unsafeAddr, ver.len)
+  f.write(uint32 m.inputPaths.len)
+  for p in m.inputPaths:
+    f.write(uint16 p.len)
+    if p.len > 0: f.writeData(p[0].unsafeAddr, p.len)
+  for bc in m.baseCounts: f.write(bc)
 
 proc loadMatrix(path: string): Matrix =
   let f = newFileStream(path, fmRead)
   if f == nil: raise newException(IOError, "Cannot open " & path)
   defer: f.close()
-  var magic = newString(MAGIC.len)
-  if f.readData(addr magic[0], MAGIC.len) != MAGIC.len or magic != MAGIC:
+  var magic = newString(MAGIC_V1.len)
+  if f.readData(addr magic[0], MAGIC_V1.len) != MAGIC_V1.len:
+    raise newException(IOError, "Not an imago matrix file: " & path)
+  let isV3 = magic == MAGIC_V3
+  let isV2 = isV3 or magic == MAGIC_V2
+  if not isV2 and magic != MAGIC_V1:
     raise newException(IOError, "Not an imago matrix file: " & path)
   new result
   result.validWindows = f.readInt64()
@@ -249,6 +326,29 @@ proc loadMatrix(path: string): Matrix =
     let cols = int f.readUint32()
     result.rows[r] = newSeq[uint32](cols)
     for c in 0 ..< cols: result.rows[r][c] = f.readUint32()
+  if isV2:
+    result.countMode = CountMode(int f.readUint8())
+    result.nRecords  = f.readInt64()
+    if f.readUint8() == 1:
+      result.supportRows = newSeq[seq[uint32]](result.dim)
+      for r in 0 ..< result.dim:
+        let cols = int f.readUint32()
+        result.supportRows[r] = newSeq[uint32](cols)
+        for c in 0 ..< cols: result.supportRows[r][c] = f.readUint32()
+  else:
+    result.countMode = cmOccurrences
+  if isV3:
+    let vlen = int f.readUint8()
+    if vlen > 0:
+      result.imagoVersion = newString(vlen)
+      discard f.readData(result.imagoVersion[0].addr, vlen)
+    let nPaths = int f.readUint32()
+    for _ in 0 ..< nPaths:
+      let plen = int f.readUint16()
+      var p = newString(plen)
+      if plen > 0: discard f.readData(p[0].addr, plen)
+      result.inputPaths.add(p)
+    for i in 0 ..< 5: result.baseCounts[i] = f.readInt64()
 
 # ══════════════════════════════════════════════════════════════════════
 # Image vector I/O
@@ -339,6 +439,20 @@ proc resolveOutFmt(s: string): OutFmt =
   of "bedgraph": ofBedGraph
   else: die("--out-fmt must be float, tsv, or bedgraph")
 
+proc resolveCountMode(s: string): CountMode =
+  case s.toLower
+  of "occurrences": cmOccurrences
+  of "presence":    cmPresence
+  of "both":        cmBoth
+  else: die("--count-mode must be occurrences, presence, or both")
+
+proc resolveMetric(s: string): Metric =
+  case s.toLower
+  of "abundance":    mAbundance
+  of "prevalence":   mPrevalence
+  of "multiplicity": mMultiplicity
+  else: die("--metric must be abundance, prevalence, or multiplicity")
+
 func fmtExt(f: OutFmt): string =
   case f
   of ofFloat:    ".float"
@@ -352,17 +466,23 @@ proc writeVec(v: seq[float32]; name, chrom, outDir: string; fmt: OutFmt) =
   of ofTsv:      writeTsv(v, name, path)
   of ofBedGraph: writeBedGraph(v, name, chrom, path)
 
-proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool): seq[float32] =
+proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool;
+              metric: Metric = mAbundance): seq[float32] =
   result = newSeq[float32](s.len)
   for m in matrices:
     let plen = m.pat.patLen
     if s.len < plen: continue
-    let norm = if normalize and m.validWindows > 0:
-                 float32 m.validWindows else: 1.0'f32
     let half = plen div 2
     for start in 0 .. s.len - plen:
-      result[start + half] += m.queryWord(s, start) / norm
-  let nPat = float32 matrices.len
+      let val = case metric
+        of mAbundance:
+          let norm = if normalize and m.validWindows > 0:
+                       float32(m.validWindows) else: 1.0'f32
+          m.queryWord(s, start) / norm
+        else:
+          queryMetric(m, s, start, metric)
+      result[start + half] += val
+  let nPat = float32(matrices.len)
   for x in result.mitems: x /= nPat
 
 # ══════════════════════════════════════════════════════════════════════
@@ -376,23 +496,28 @@ proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool): seq[float32] =
 
 var gSharedSeqs   {.global.}: seq[string]
 var gRunMatrices  {.global.}: seq[Matrix]
+var gInputPaths   {.global.}: seq[string]
 
-proc buildWorker(patStr: string; strandDouble: bool; outDir: string) {.gcsafe.} =
+proc buildWorker(patStr: string; strandDouble: bool; outDir: string;
+                 cm: int) {.gcsafe.} =
   ## Build one pattern's frequency matrix from gSharedSeqs, save to disk.
   let pat = parsePattern(patStr)
   let sm  = if strandDouble: Double else: Single
-  let m   = newMatrix(pat, sm)
+  let m   = newMatrix(pat, sm, CountMode(cm))
   {.cast(gcsafe).}:
     for s in gSharedSeqs: m.countSeq(s)
+    m.inputPaths = gInputPaths
   m.saveMatrix(outDir / patStr & ".imago")
 
-proc countWorker(idx: int; patStr: string; strandDouble: bool) {.gcsafe.} =
+proc countWorker(idx: int; patStr: string; strandDouble: bool;
+                 cm: int) {.gcsafe.} =
   ## Count for one pattern into gRunMatrices[idx] (for the 'run' pipeline).
   let pat = parsePattern(patStr)
   let sm  = if strandDouble: Double else: Single
-  let m   = newMatrix(pat, sm)
+  let m   = newMatrix(pat, sm, CountMode(cm))
   {.cast(gcsafe).}:
     for s in gSharedSeqs: m.countSeq(s)
+    m.inputPaths   = gInputPaths
     gRunMatrices[idx] = m
 
 # ══════════════════════════════════════════════════════════════════════
@@ -446,17 +571,18 @@ proc list(
 # ══════════════════════════════════════════════════════════════════════
 
 proc build(
-    inputs:   seq[string],
-    outDir:   string = "matrices",
-    def:      int    = 8,
-    undef:    int    = 4,
-    maxUndef: int    = -1,
-    maxPat:   int    = 0,
-    locked:   bool   = true,
-    strand:   string = "single",
-    patFile:  string = "",
-    jobs:     int    = 0,
-    verbose:  bool   = false,
+    inputs:    seq[string],
+    outDir:    string = "matrices",
+    def:       int    = 8,
+    undef:     int    = 4,
+    maxUndef:  int    = -1,
+    maxPat:    int    = 0,
+    locked:    bool   = true,
+    strand:    string = "single",
+    patFile:   string = "",
+    countMode: string = "occurrences",
+    jobs:      int    = 0,
+    verbose:   bool   = false,
 ) =
   ## Build spaced-word frequency matrices from FASTA/FASTQ files.
   ##
@@ -474,6 +600,7 @@ proc build(
 
   if inputs.len == 0: die("No input files.")
   let sm   = resolveStrand(strand)
+  let cm   = resolveCountMode(countMode)
   let pats = resolvePats(def, undef, maxUndef, maxPat, locked, patFile)
   createDir(outDir)
 
@@ -485,6 +612,7 @@ proc build(
       gSharedSeqs.add(rec.sequence)
       nSeqs.inc
   clearTick()
+  gInputPaths = inputs
   let patDesc = if maxUndef >= 0: &"undef=0..{maxUndef}" else: &"undef={undef}"
   logInfo(&"{pats.len} pattern(s)  strand={strand}  def={def}  {patDesc}  seqs={nSeqs}")
 
@@ -498,16 +626,18 @@ proc build(
     var master = createMaster()
     master.awaitAll:
       for pat in pats:
-        master.spawn buildWorker(pat.patString, sm == Double, outDir)
+        master.spawn buildWorker(pat.patString, sm == Double, outDir, ord(cm))
   else:
     for pi, pat in pats:
       logInfo(&"[{pi+1}/{pats.len}] {pat.patString}")
-      let m = newMatrix(pat, sm)
+      let m = newMatrix(pat, sm, cm)
       for s in gSharedSeqs: m.countSeq(s)
+      m.inputPaths = inputs
       m.saveMatrix(outDir / pat.patString & ".imago")
       if verbose: logInfo(&"  {m.validWindows} windows  → {outDir / pat.patString}.imago")
 
   gSharedSeqs = @[]
+  gInputPaths = @[]
 
   let ms = (getTime() - t0).inMilliseconds
   logInfo(&"Done. {pats.len} matrices → {outDir}/  ({ms} ms, {ms div max(pats.len,1)} ms/pattern)")
@@ -525,6 +655,7 @@ proc score(
     chrom:     string = "chr1",
     minLen:    int    = 0,
     normalize: bool   = true,
+    metric:    string = "abundance",
     verbose:   bool   = false,
 ) =
   ## Score sequences against saved matrices → image vectors.
@@ -552,7 +683,14 @@ proc score(
   for mp in matPaths: matrices.add(loadMatrix(mp))
 
   let fmt = resolveOutFmt(outFmt)
+  let met = resolveMetric(metric)
   createDir(outDir)
+
+  if met != mAbundance:
+    for m in matrices:
+      if m.supportRows.len == 0:
+        logWarn("--metric=" & metric & " requested but matrices have no prevalence data; rebuild with --count-mode presence or both")
+        break
 
   for inp in inputs:
     for rec in readFQ(inp):
@@ -562,7 +700,7 @@ proc score(
         logWarn(&"skipping {name} (len={s.len} < --min-len={minLen})"); continue
 
       tick(&"scoring {name}  {s.len} bp  {matrices.len} patterns…")
-      var v = scoreSeq(s, matrices, normalize)
+      var v = scoreSeq(s, matrices, normalize, met)
       if average > 1: v = movingAvg(v, average)
       writeVec(v, name, chrom, outDir, fmt)
       if verbose: logInfo(&"wrote {outDir / name & fmtExt(fmt)}")
@@ -583,10 +721,12 @@ proc run(
     locked:    bool   = true,
     strand:    string = "single",
     patFile:   string = "",
+    countMode: string = "occurrences",
     outFmt:    string = "float",
     average:   int    = 0,
     chrom:     string = "chr1",
     normalize: bool   = true,
+    metric:    string = "abundance",
     jobs:      int    = 0,
     verbose:   bool   = false,
 ) =
@@ -601,8 +741,10 @@ proc run(
 
   if inputs.len == 0: die("No input files.")
   let sm   = resolveStrand(strand)
+  let cm   = resolveCountMode(countMode)
   let pats = resolvePats(def, undef, maxUndef, maxPat, locked, patFile)
   let fmt  = resolveOutFmt(outFmt)
+  let met  = resolveMetric(metric)
   createDir(outDir)
 
   # ── Phase 1: load sequences ──
@@ -613,6 +755,7 @@ proc run(
       gSharedSeqs.add(rec.sequence)
       nSeqs.inc
   clearTick()
+  gInputPaths = inputs
   logInfo(&"{pats.len} pattern(s)  strand={strand}  out-fmt={outFmt}  seqs={nSeqs}")
 
   # ── Phase 2: parallel count ──
@@ -627,24 +770,31 @@ proc run(
     var master = createMaster()
     master.awaitAll:
       for i, pat in pats:
-        master.spawn countWorker(i, pat.patString, sm == Double)
+        master.spawn countWorker(i, pat.patString, sm == Double, ord(cm))
   else:
     for i, pat in pats:
-      let m = newMatrix(pat, sm)
+      let m = newMatrix(pat, sm, cm)
       for s in gSharedSeqs: m.countSeq(s)
+      m.inputPaths = inputs
       gRunMatrices[i] = m
 
   gSharedSeqs = @[]
+  gInputPaths = @[]
   let countMs = (getTime() - t0).inMilliseconds
   logInfo(&"  {nSeqs} sequences counted in {countMs} ms")
 
   # ── Phase 3: score ──
   logInfo("Phase 2/2: scoring…")
+  if met != mAbundance:
+    for m in gRunMatrices:
+      if m.supportRows.len == 0:
+        logWarn("--metric=" & metric & " requested but matrices have no prevalence data; rebuild with --count-mode presence or both")
+        break
   for inp in inputs:
     for rec in readFQ(inp):
       let name = rec.name.splitWhitespace()[0]
       tick(&"  {name}  {rec.sequence.len} bp")
-      var v = scoreSeq(rec.sequence, gRunMatrices, normalize)
+      var v = scoreSeq(rec.sequence, gRunMatrices, normalize, met)
       if average > 1: v = movingAvg(v, average)
       writeVec(v, name, chrom, outDir, fmt)
       if verbose: logInfo(&"  → {outDir / name & fmtExt(fmt)}")
@@ -674,10 +824,24 @@ proc info(files: seq[string]) =
       echo &"  total length : {m.pat.patLen}"
       echo &"  strand       : {m.strand}"
       echo &"  valid windows: {m.validWindows}"
+      echo &"  records      : {m.nRecords}"
+      echo &"  count mode   : {m.countMode}"
+      echo &"  prevalence   : " & (if m.supportRows.len > 0: "yes" else: "no")
       echo &"  matrix dim   : {m.dim} × {m.dim}  (4^{m.pat.def div 2})"
       echo &"  row storage  : " &
         (if m.strand == Single: "square (single-strand)"
          else: "triangular (double-strand, ≈half size)")
+      let ver = if m.imagoVersion.len > 0: m.imagoVersion else: "unknown (v1/v2)"
+      echo &"  imago ver    : {ver}"
+      if m.inputPaths.len > 0:
+        echo  "  input paths  : " & m.inputPaths.join(", ")
+      let total = m.baseCounts[0] + m.baseCounts[1] + m.baseCounts[2] +
+                  m.baseCounts[3] + m.baseCounts[4]
+      if total > 0:
+        let gc = float(m.baseCounts[1] + m.baseCounts[2]) / float(total) * 100.0
+        echo &"  composition  : A={m.baseCounts[0]}  C={m.baseCounts[1]}" &
+             &"  G={m.baseCounts[2]}  T={m.baseCounts[3]}" &
+             &"  other={m.baseCounts[4]}  GC={gc:.1f}%"
     except IOError as e:
       logWarn(&"{path}: {e.msg}")
 
@@ -912,18 +1076,87 @@ proc hist(
   if oob > 0: logWarn(&"{oob} value(s) outside [0, {hi}] — increase --max-val")
 
 # ══════════════════════════════════════════════════════════════════════
+# Subcommand: estimate
+# ══════════════════════════════════════════════════════════════════════
+
+func estimateMatrixBytes(def: int; strand: StrandMode; cm: CountMode): int64 =
+  ## Bytes for one matrix's storage (uint32 counters only; no overhead).
+  ## Single-strand: dim^2 cells.  Double-strand: dim*(dim+1)/2 cells.
+  ## cmBoth and cmPresence double the storage (occurrences + support rows).
+  let dim   = int64(1) shl (2 * (def div 2))   # 4^(def/2)
+  let cells = if strand == Single: dim * dim
+              else: dim * (dim + 1) div 2
+  let occBytes = cells * 4
+  let supBytes = if cm != cmOccurrences: occBytes else: 0
+  result = occBytes + supBytes
+
+proc estimate(
+    def:       int    = 8,
+    undef:     int    = 4,
+    maxUndef:  int    = -1,
+    maxPat:    int    = 0,
+    locked:    bool   = true,
+    strand:    string = "single",
+    countMode: string = "occurrences",
+    genomeLen: int64  = 0,
+) =
+  ## Estimate memory requirements before building matrices.
+  ##
+  ## Prints: pattern count, oriented vocab size, bytes per matrix,
+  ## total matrix memory, and (if --genome-len is given) the expected
+  ## number of corpus hits per word under a uniform base model.
+  ##
+  ## Examples:
+  ##   imago estimate --def 8 --max-undef 4
+  ##   imago estimate --def 10 --undef 0 --strand double --genome-len 119667750
+
+  let sm   = resolveStrand(strand)
+  let cm   = resolveCountMode(countMode)
+  let pats = resolvePats(def, undef, maxUndef, maxPat, locked, "")
+
+  let dim       = int64(1) shl (2 * (def div 2))
+  let vocab     = dim * dim                        # oriented words = 4^def
+  let perPat    = estimateMatrixBytes(def, sm, cm)
+  let totalMat  = perPat * int64(pats.len)
+
+  proc fmtBytes(b: int64): string =
+    if    b >= 1024*1024*1024: &"{float(b)/float(1024*1024*1024):.2f} GiB"
+    elif  b >= 1024*1024:      &"{float(b)/float(1024*1024):.2f} MiB"
+    elif  b >= 1024:           &"{float(b)/float(1024):.2f} KiB"
+    else:                      &"{b} B"
+
+  let strandNote = if sm == Double: " (triangular, ≈half)" else: " (square)"
+  let cmNote     = if cm != cmOccurrences: " × 2 (+" & $cm & ")" else: ""
+  echo &"# def={def}  strand={strand}  count-mode={countMode}  patterns={pats.len}"
+  echo &"#"
+  echo &"# oriented words (vocab)  : {vocab}"
+  echo &"# matrix dim              : {dim} × {dim}"
+  echo &"# bytes per matrix        : {fmtBytes(perPat)}{strandNote}{cmNote}"
+  echo &"# total ({pats.len} patterns)       : {fmtBytes(totalMat)}"
+  if genomeLen > 0:
+    let denom = if sm == Double: float(vocab) / 2.0 else: float(vocab)
+    let expected = float(genomeLen) / denom
+    echo &"# expected hits/word      : {expected:.1f}  (genome={genomeLen} bp)"
+  echo &"#"
+  echo "# pattern\tbytes_per_matrix"
+  for p in pats:
+    let pb = estimateMatrixBytes(p.def, sm, cm)
+    echo &"{p.patString}\t{fmtBytes(pb)}"
+
+# ══════════════════════════════════════════════════════════════════════
 # Entry point
 # ══════════════════════════════════════════════════════════════════════
 
 when isMainModule and not defined(imagoTest):
   dispatchMulti(
-    [list,    doc = "Enumerate reverse-symmetric spaced-word patterns"],
-    [build,   doc = "Build frequency matrices from FASTA/FASTQ corpus"],
-    [score,   doc = "Score sequences → image vectors using saved matrices"],
-    [run,     doc = "Combined count + score pipeline (in-memory matrices)"],
-    [info,    doc = "Show metadata of .imago matrix files"],
-    [regions, doc = "Find over-represented regions from image vectors"],
-    [compare, doc = "Log-ratio comparison of two matrix sets"],
-    [hist,    doc = "Histogram of image-vector values"],
-    [poisson, doc = "Theoretical Poisson word-count distribution"],
+    [list,     doc = "Enumerate reverse-symmetric spaced-word patterns"],
+    [build,    doc = "Build frequency matrices from FASTA/FASTQ corpus"],
+    [score,    doc = "Score sequences → image vectors using saved matrices"],
+    [run,      doc = "Combined count + score pipeline (in-memory matrices)"],
+    [info,     doc = "Show metadata of .imago matrix files"],
+    [estimate, doc = "Estimate memory requirements before building"],
+    [regions,  doc = "Find over-represented regions from image vectors"],
+    [compare,  doc = "Log-ratio comparison of two matrix sets"],
+    [hist,     doc = "Histogram of image-vector values"],
+    [poisson,  doc = "Theoretical Poisson word-count distribution"],
   )
