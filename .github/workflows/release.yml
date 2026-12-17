@@ -63,7 +63,7 @@ jobs:
           nimble build -y -d:release
 
       - name: Test
-        run: nim c -r --path:. tests/test_imago.nim
+        run: nimble test -y
 
       - name: Package
         run: bash .github/scripts/package-binaries.sh "${{ matrix.platform }}"
@@ -110,7 +110,7 @@ jobs:
           nimble build -y -d:release
 
       - name: Test
-        run: nim c -r --path:. tests/test_imago.nim
+        run: nimble test -y
 
       - name: Package
         run: bash .github/scripts/package-binaries.sh "${{ matrix.platform }}"
