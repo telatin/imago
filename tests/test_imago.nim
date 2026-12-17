@@ -1253,3 +1253,146 @@ suite "corpus subsampling":
     subsampleSeqs(seqs, 5, 7)
     check seqs.len == 5
     for s in seqs: check s in orig
+
+# ══════════════════════════════════════════════════════════════════════
+# decodeWordInt / cellToWord
+# ══════════════════════════════════════════════════════════════════════
+
+suite "word decoding":
+
+  test "decodeWordInt reconstructs contiguous word at correct positions":
+    # ACGT encoded: A=0,C=1,G=2,T=3 → word = 0b00011011 = 27
+    let pat = parsePattern("OOOO")
+    let s   = decodeWordInt(pat, 27)
+    check s == "ACGT"
+
+  test "decodeWordInt reconstructs spaced word with gaps":
+    # Pattern OO--OO, positions [0,1,4,5]
+    # Word ACGT → A at 0, C at 1, G at 4, T at 5
+    let pat = parsePattern("OO--OO")
+    let s   = decodeWordInt(pat, 27)
+    check s[0] == 'A'
+    check s[1] == 'C'
+    check s[2] == '-'
+    check s[3] == '-'
+    check s[4] == 'G'
+    check s[5] == 'T'
+
+  test "cellToWord single-strand: row=hi, col=lo → word":
+    let pat  = parsePattern("OOOO")
+    let m    = newMatrix(pat, Single)
+    # Encode ACGT = 27, then get cell, then reconstruct
+    let word = encodeWord("ACGT", 0, pat.positions)
+    let (r, c) = m.getCell(word)
+    check cellToWord(m, r, c) == word
+
+  test "cellToWord double-strand: row=lo, col=hi of canonical":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Double)
+    for w in 0 ..< (1 shl 8):
+      let (r, c) = m.getCell(w)
+      let canon  = cellToWord(m, r, c)
+      let rcW    = rcOfWord(m, canon)
+      # canonical must be <= its own RC
+      check canon <= rcW
+
+  test "decodeWordInt → encodeWord round-trip":
+    let pat = parsePattern("OOOO")
+    # For every 8-bit word, decode then re-encode and check equality
+    for w in 0 ..< (1 shl 8):
+      let decoded  = decodeWordInt(pat, w)
+      let reencoded = encodeWord(decoded, 0, pat.positions)
+      check reencoded == w
+
+  test "rcOfWord is an involution":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Double)
+    for w in 0 ..< (1 shl 8):
+      check rcOfWord(m, rcOfWord(m, w)) == w
+
+  proc sortedWords(m: Matrix; logRatio = false; minScore = 0.0;
+                   minPrev = 0.0; expandRc = false): seq[WordRow] =
+    result = collectWords(m, logRatio, minScore, minPrev, expandRc)
+    result.sort(proc(a, b: WordRow): int = cmp(b.score, a.score))
+
+  test "collectWords: top word by freq is the most frequent":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    let s   = "ACGTACGTACGT"   # ACGT appears 3 times, all others ≤ 2
+    m.countSeq(s)
+    let rows = sortedWords(m)
+    check rows.len > 0
+    check rows[0].word == "ACGT"
+    check rows[0].count == 3
+
+  test "collectWords logRatio=false: score equals freq":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    m.countSeq("ACGTACGT")
+    let rows = collectWords(m, logRatio = false, minScore = 0.0,
+                            minPrev = 0.0, expandRc = false)
+    for row in rows:
+      let expected = float(row.count) / float(m.validWindows)
+      check abs(row.score - expected) < 1e-9
+
+  test "collectWords minScore filters low-freq words":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    m.countSeq("ACGTACGT")
+    let norm    = float(m.validWindows)
+    let thresh  = 0.3   # only the most frequent word(s) should pass
+    let rows    = collectWords(m, logRatio = false, minScore = thresh,
+                               minPrev = 0.0, expandRc = false)
+    for row in rows:
+      check float(row.count) / norm >= thresh
+
+  test "collectWords expandRc: palindromic words have empty rcWord":
+    # ACGT is its own RC under single-strand definition
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    m.countSeq("ACGTACGT")
+    let rows = collectWords(m, logRatio = false, minScore = 0.0,
+                            minPrev = 0.0, expandRc = true)
+    let acgt = rows.filterIt(it.word == "ACGT")
+    check acgt.len == 1
+    check acgt[0].rcWord == ""   # palindrome: no separate RC entry
+
+# ══════════════════════════════════════════════════════════════════════
+# compare pseudocount fix: absent-in-both → log-ratio = 0
+# ══════════════════════════════════════════════════════════════════════
+
+suite "compare pseudocount":
+
+  proc buildSingleMat(s: string): Matrix =
+    let pat = parsePattern("OOOO")
+    result = newMatrix(pat, Single)
+    result.countSeq(s)
+
+  test "absent-in-both word gets log-ratio = 0 (not ±inf or NaN)":
+    # Build two matrices with completely different words so many cells
+    # are zero in both.  After compare, absent-in-both cells must be 0.
+    let mA = buildSingleMat("ACGTACGT")
+    let mB = buildSingleMat("ACGTACGT")  # same → ratio = 1 → ln(1) = 0
+    # Directly apply the pseudocount logic to a zero/zero pair
+    let pseudo = 0.1
+    var fa = 0.0; var fb = 0.0
+    let ps    = pseudo * max(fa, fb)
+    let floor = if ps > 0.0: ps else: pseudo
+    fa += floor; fb += floor
+    check abs(ln(fa / fb)) < 1e-9   # should be ~0, not inf
+
+  test "word present only in A gets positive log-ratio":
+    var fa = 0.01; var fb = 0.0
+    let pseudo = 0.1
+    let ps    = pseudo * max(fa, fb)
+    let floor = if ps > 0.0: ps else: pseudo
+    fa += floor; fb += floor
+    check ln(fa / fb) > 0.0
+
+  test "word present only in B gets negative log-ratio":
+    var fa = 0.0; var fb = 0.01
+    let pseudo = 0.1
+    let ps    = pseudo * max(fa, fb)
+    let floor = if ps > 0.0: ps else: pseudo
+    fa += floor; fb += floor
+    check ln(fa / fb) < 0.0

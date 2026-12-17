@@ -82,6 +82,8 @@ imago build [options] input.fa [input2.fa ...]
 | `--locked` | `-l` | `true` | Only full-length patterns |
 | `--strand` | `-s` | `single` | `single` or `double` |
 | `--countMode` | | `occurrences` | `occurrences`, `presence`, or `both` |
+| `--maxSeqs`   |    | `0`         | Subsample corpus to N sequences (0 = all) |
+| `--seed`      |    | `0`         | RNG seed for `--max-seqs` (0 = wall clock) |
 | `--patFile` | `-p` | — | Load patterns from file |
 | `--jobs` | `-j` | `0` | Parallel jobs (0 = pool size) |
 | `--verbose` | `-v` | `false` | Log each matrix path |
@@ -109,6 +111,9 @@ imago build genome.fa --jobs 1 --verbose
 
 # Custom pattern file
 imago build corpus.fa --patFile patterns.txt
+
+# Reproducible subsample: 10 000 random sequences, same result every run
+imago build reads.fa --max-seqs 10000 --seed 42 --def 10 --undef 4
 ```
 
 <div class="note">
@@ -135,6 +140,8 @@ imago score [options] input.fa [input2.fa ...]
 | `--minLen` | | `0` | Skip sequences shorter than this |
 | `--normalize` | `-n` | `true` | Divide by valid-window count (abundance only) |
 | `--metric` | | `abundance` | `abundance`, `prevalence`, or `multiplicity` |
+| `--logScale`      |    | `false`     | Apply log₂(1 + 10⁶ × freq) per pattern before averaging |
+| `--minPrevalence` |    | `0.0`       | Skip words appearing in fewer than this fraction of corpus records |
 | `--verbose` | `-v` | `false` | Log each output path |
 
 `--metric` selects which quantity is written to the output vector at each position:
@@ -162,6 +169,12 @@ imago score chr4.fa --out-fmt bedgraph --chrom chr4
 
 # Skip short sequences (useful with fragmented assemblies)
 imago score assembly.fa --min-len 1000
+
+# Log-scale bedGraph: compresses dynamic range for genome-browser tracks
+imago score genome.fa --out-fmt bedgraph --chrom chr4 --log-scale
+
+# Suppress rare words (need matrices built with --count-mode presence or both)
+imago score genome.fa --out-fmt tsv --min-prevalence 0.05
 ```
 
 ---
@@ -183,6 +196,10 @@ Accepts all options from both `build` and `score` (except `--matrix-dir`).
 | `--countMode` | `occurrences` | What to track per word |
 | `--metric` | `abundance` | Metric to write to output vectors |
 | `--jobs` | `0` | Parallel jobs for counting phase |
+| `--logScale`      | `false`     | Apply log₂(1 + 10⁶ × freq) per pattern before averaging |
+| `--minPrevalence` | `0.0`       | Suppress words rarer than this corpus-record fraction |
+| `--maxSeqs`       | `0`         | Subsample corpus to N sequences |
+| `--seed`          | `0`         | RNG seed for `--max-seqs` |
 
 ```bash
 # All in one — 10 patterns, TSV output
@@ -194,6 +211,10 @@ imago run promoters.fa --def 6 --undef 6 \
 
 # Double strand, bedGraph, 100-base smoothing
 imago run genome.fa --strand double --out-fmt bedgraph --average 100
+
+# Reproducible subsample + log-scale bedGraph
+imago run reads.fa --def 12 --max-undef 6 \
+  --max-seqs 5000 --seed 42 --log-scale --out-fmt bedgraph
 ```
 
 <div class="tip">
@@ -266,7 +287,7 @@ imago regions -v vectors/seq.float -f seq.fa \
 
 ### `imago compare`
 
-Build log-ratio matrices between two corpus matrix directories. For each pattern present in both, computes `log(freq_A(w) / freq_B(w))` with pseudocount smoothing.
+Build log-ratio matrices between two corpus matrix directories. For each pattern present in both, computes `log(freq_A(w) / freq_B(w))` with pseudocount smoothing. Words absent from both corpora receive a log-ratio of zero (not ±∞).
 
 ```bash
 imago compare --srcA <dir> --srcB <dir> [options]
@@ -286,6 +307,62 @@ imago compare --srcA repeats/ --srcB unique/ --out-dir logratio/
 
 # Then score sequences with the log-ratio matrices
 imago score query.fa --matrix-dir logratio/
+
+# TFBS enrichment: compare co-regulated promoters vs genomic background
+imago build promoters.fa --def 6 --undef 4 --count-mode both -o fg/
+imago build background.fa --def 6 --undef 4 --count-mode both -o bg/
+imago compare --src-a fg/ --src-b bg/ --out-dir lr/
+imago words lr/ --log-ratio --top 50 --min-score 1.0
+```
+
+---
+
+### `imago words`
+
+Decode all matrix cells back to their DNA sequences and emit a ranked TSV table. Each row represents one canonical spaced word with its count, frequency, and (when available) prevalence. Works on raw matrices from `imago build` and on log-ratio matrices from `imago compare`.
+
+```bash
+imago words [options] <file-or-dir> [...]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--top` | `0` | Emit only the top N words by score (0 = all) |
+| `--minScore` | `0.0` | Skip words with score below this threshold |
+| `--minPrev` | `0.0` | Skip words with prevalence below this fraction |
+| `--logRatio` | `false` | Interpret cell values as `float32` (for `compare` output) |
+| `--expandRc` | `false` | Add a column with the reverse-complement partner word |
+| `--noHeader` | `false` | Suppress the TSV header line |
+
+Arguments can be individual `.imago` files or directories; directories are expanded to all `*.imago` files within them. Multiple inputs are pooled and sorted together.
+
+**Output columns (raw matrix):**
+
+| Column | Description |
+|---|---|
+| `pattern` | Spaced-word pattern (e.g. `OO----OO`) |
+| `word` | DNA sequence at defined positions; gaps shown as `-` |
+| `count` | Raw occurrence counter |
+| `freq` | `count / corpus_valid_windows` |
+| `prevalence` | `support_records / eligible_records` (when available) |
+
+For log-ratio matrices (`--log-ratio`) the `count` and `freq` columns are replaced by a single `log_ratio` column. Positive = enriched in `--src-a`; negative = enriched in `--src-b`.
+
+```bash
+# Top 20 most frequent words from a matrix directory
+imago words matrices/ --top 20
+
+# With prevalence filter: words present in ≥10 % of corpus records
+imago words matrices/ --top 50 --min-prev 0.1
+
+# Log-ratio table from compare output, enriched words only
+imago words logratio/ --log-ratio --top 100 --min-score 1.0
+
+# Show reverse-complement partner for each canonical word
+imago words matrices/OO----OO.imago --top 20 --expand-rc
+
+# Pipe into sort for custom ordering
+imago words matrices/ --no-header | sort -k4,4gr | head -20
 ```
 
 ---

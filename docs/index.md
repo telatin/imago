@@ -51,7 +51,7 @@ For each sequence in a corpus, imago slides every pattern across every position 
   <div class="feature-card">
     <div class="feature-icon">◉</div>
     <h3>Abundance, prevalence, multiplicity</h3>
-    <p>Beyond raw occurrence counts: track how many sequences contain each word (prevalence) and how many copies per carrier (multiplicity) — a Weeder-inspired comparative framework.</p>
+    <p>Beyond raw occurrence counts: track how many sequences contain each word (prevalence) and copies per carrier (multiplicity). Decode any matrix back to a ranked word table with <code>imago words</code>.</p>
   </div>
 </div>
 
@@ -91,6 +91,13 @@ imago score query.fa  --matrix-dir matrices/ --metric prevalence --out-fmt tsv
 
 # Or do everything in a single command (in-memory, no disk matrices)
 imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
+
+# Decode a matrix to a ranked word table (for enrichment / TFBS analysis)
+imago words matrices/ --top 20
+
+# Compare two corpora and find enriched words
+imago compare --src-a fg/ --src-b bg/ --out-dir lr/
+imago words lr/ --log-ratio --top 50 --min-score 1.0
 ```
 
 <div class="nav-cards">
@@ -100,7 +107,7 @@ imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
   </a>
   <a href="usage/" class="nav-card">
     <h3>Usage →</h3>
-    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code> and <code>--metric</code>.</p>
+    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code>, <code>--metric</code>, and <code>imago words</code> for word-level enrichment tables.</p>
   </a>
   <a href="tutorial/" class="nav-card">
     <h3>Tutorial →</h3>

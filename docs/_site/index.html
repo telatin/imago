@@ -106,7 +106,7 @@
   <div class="feature-card">
     <div class="feature-icon">◉</div>
     <h3>Abundance, prevalence, multiplicity</h3>
-    <p>Beyond raw occurrence counts: track how many sequences contain each word (prevalence) and how many copies per carrier (multiplicity) — a Weeder-inspired comparative framework.</p>
+    <p>Beyond raw occurrence counts: track how many sequences contain each word (prevalence) and copies per carrier (multiplicity). Decode any matrix back to a ranked word table with <code>imago words</code>.</p>
   </div>
 </div>
 
@@ -143,6 +143,13 @@ imago score query.fa  <span class="nt">--matrix-dir</span> matrices/ <span class
 
 <span class="c"># Or do everything in a single command (in-memory, no disk matrices)</span>
 imago run corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-fmt</span> bedgraph
+
+<span class="c"># Decode a matrix to a ranked word table (for enrichment / TFBS analysis)</span>
+imago words matrices/ <span class="nt">--top</span> 20
+
+<span class="c"># Compare two corpora and find enriched words</span>
+imago compare <span class="nt">--src-a</span> <span class="nb">fg</span>/ <span class="nt">--src-b</span> <span class="nb">bg</span>/ <span class="nt">--out-dir</span> lr/
+imago words lr/ <span class="nt">--log-ratio</span> <span class="nt">--top</span> 50 <span class="nt">--min-score</span> 1.0
 </code></pre></div></div>
 
 <div class="nav-cards">
@@ -152,7 +159,7 @@ imago run corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</sp
   </a>
   <a href="usage/" class="nav-card">
     <h3>Usage →</h3>
-    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code> and <code>--metric</code>.</p>
+    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code>, <code>--metric</code>, and <code>imago words</code> for word-level enrichment tables.</p>
   </a>
   <a href="tutorial/" class="nav-card">
     <h3>Tutorial →</h3>
