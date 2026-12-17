@@ -1,7 +1,7 @@
 # Package
-version       = "1.0.0"
-author        = "you"
-description   = "Spaced-word image vectors for DNA sequences (DNAC reimplementation)"
+version       = "0.1.0"
+author        = "Andrea Telatin, Quadram Institute Bioscience"
+description   = "Spaced-word image vectors for DNA sequences"
 license       = "MIT"
 bin           = @["imago"]
 
