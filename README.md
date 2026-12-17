@@ -4,9 +4,7 @@
 
 # imago
 
-Spaced-word frequency matrices for DNA sequences — a modern Nim reimplementation
-of the [DNAC](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1874596/) method
-(Campagna 2007).
+Spaced-word frequency matrices for DNA sequences.
 
 Full documentation: **<https://telatin.github.io/imago/>**
 
@@ -45,6 +43,8 @@ imago run --def 6 --undef 4 corpus.fa query.fa
 | `list` | enumerate spaced-word patterns |
 | `hist` | histogram of image-vector values |
 | `poisson` | theoretical Poisson word-count distribution |
+
+
 
 ## License
 
