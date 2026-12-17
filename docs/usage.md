@@ -81,13 +81,25 @@ imago build [options] input.fa [input2.fa ...]
 | `--maxPat` | `-m` | `0` | Maximum patterns (0 = all) |
 | `--locked` | `-l` | `true` | Only full-length patterns |
 | `--strand` | `-s` | `single` | `single` or `double` |
+| `--countMode` | | `occurrences` | `occurrences`, `presence`, or `both` |
 | `--patFile` | `-p` | — | Load patterns from file |
 | `--jobs` | `-j` | `0` | Parallel jobs (0 = pool size) |
 | `--verbose` | `-v` | `false` | Log each matrix path |
 
+`--count-mode` controls what is recorded per word:
+
+| Mode | Stored | Use for |
+|---|---|---|
+| `occurrences` | Total occurrence count C | Abundance profiles (default) |
+| `presence` | Per-record support count R | Prevalence profiles |
+| `both` | C and R | All three metrics: abundance, prevalence, multiplicity |
+
 ```bash
-# Basic: 10 patterns, single strand
+# Basic: 10 patterns, single strand, occurrence counts only
 imago build genome.fa --def 6 --undef 6
+
+# Track both occurrences and per-record support
+imago build promoters.fa --def 6 --undef 6 --count-mode both
 
 # Multiple files, double strand, custom output directory
 imago build *.fa --strand double --out-dir mat/
@@ -121,14 +133,28 @@ imago score [options] input.fa [input2.fa ...]
 | `--average` | `-a` | `0` | Moving-average window (0 = off) |
 | `--chrom` | `-c` | `chr1` | Chromosome name for bedGraph headers |
 | `--minLen` | | `0` | Skip sequences shorter than this |
-| `--normalize` | `-n` | `true` | Divide by valid-window count |
+| `--normalize` | `-n` | `true` | Divide by valid-window count (abundance only) |
+| `--metric` | | `abundance` | `abundance`, `prevalence`, or `multiplicity` |
 | `--verbose` | `-v` | `false` | Log each output path |
 
+`--metric` selects which quantity is written to the output vector at each position:
+
+| Metric | Formula | Requires |
+|---|---|---|
+| `abundance` | C / N (occurrences / valid windows) | any count mode |
+| `prevalence` | R / M (supporting records / eligible records) | `presence` or `both` |
+| `multiplicity` | C / R (occurrences / supporting records) | `both` |
+
+Using `--metric prevalence` or `--metric multiplicity` against matrices built with `--count-mode occurrences` will emit a warning and return zeros for those metrics.
+
 ```bash
-# Default: binary float vectors
+# Default: abundance (occurrence frequency) as binary float
 imago score query.fa --matrix-dir matrices/
 
-# TSV, with 50-base moving average
+# Prevalence profile: fraction of corpus records containing each word
+imago score query.fa --matrix-dir matrices/ --metric prevalence --out-fmt tsv
+
+# TSV with 50-base moving average
 imago score query.fa --out-fmt tsv --average 50
 
 # bedGraph for IGV, specifying chromosome name
@@ -154,11 +180,17 @@ Accepts all options from both `build` and `score` (except `--matrix-dir`).
 |---|---|---|
 | `--outDir` | `output` | Output directory for vectors |
 | `--outFmt` | `float` | Output format |
+| `--countMode` | `occurrences` | What to track per word |
+| `--metric` | `abundance` | Metric to write to output vectors |
 | `--jobs` | `0` | Parallel jobs for counting phase |
 
 ```bash
 # All in one — 10 patterns, TSV output
 imago run corpus.fa --def 6 --undef 6 --out-fmt tsv
+
+# Track both occurrence and prevalence, then output prevalence vectors
+imago run promoters.fa --def 6 --undef 6 \
+  --count-mode both --metric prevalence --out-fmt tsv
 
 # Double strand, bedGraph, 100-base smoothing
 imago run genome.fa --strand double --out-fmt bedgraph --average 100
@@ -187,9 +219,14 @@ matrices/OOO------OOO.imago
   total length : 12
   strand       : single
   valid windows: 169857
+  records      : 3
+  count mode   : occurrences
+  prevalence   : no
   matrix dim   : 64 × 64  (4^3)
   row storage  : square (single-strand)
 ```
+
+When built with `--count-mode both`, the output also shows `prevalence: yes` and `records` reflects the number of eligible input sequences (those long enough to yield at least one counting window).
 
 ---
 

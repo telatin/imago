@@ -210,6 +210,12 @@ imago list <span class="nt">--patFile</span> my_patterns.txt
       <td><code class="language-plaintext highlighter-rouge">single</code> or <code class="language-plaintext highlighter-rouge">double</code></td>
     </tr>
     <tr>
+      <td><code class="language-plaintext highlighter-rouge">--countMode</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">occurrences</code></td>
+      <td><code class="language-plaintext highlighter-rouge">occurrences</code>, <code class="language-plaintext highlighter-rouge">presence</code>, or <code class="language-plaintext highlighter-rouge">both</code></td>
+    </tr>
+    <tr>
       <td><code class="language-plaintext highlighter-rouge">--patFile</code></td>
       <td><code class="language-plaintext highlighter-rouge">-p</code></td>
       <td>—</td>
@@ -230,8 +236,40 @@ imago list <span class="nt">--patFile</span> my_patterns.txt
   </tbody>
 </table>
 
-<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Basic: 10 patterns, single strand</span>
+<p><code class="language-plaintext highlighter-rouge">--count-mode</code> controls what is recorded per word:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Mode</th>
+      <th>Stored</th>
+      <th>Use for</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">occurrences</code></td>
+      <td>Total occurrence count C</td>
+      <td>Abundance profiles (default)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">presence</code></td>
+      <td>Per-record support count R</td>
+      <td>Prevalence profiles</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">both</code></td>
+      <td>C and R</td>
+      <td>All three metrics: abundance, prevalence, multiplicity</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Basic: 10 patterns, single strand, occurrence counts only</span>
 imago build genome.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6
+
+<span class="c"># Track both occurrences and per-record support</span>
+imago build promoters.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--count-mode</span> both
 
 <span class="c"># Multiple files, double strand, custom output directory</span>
 imago build <span class="k">*</span>.fa <span class="nt">--strand</span> double <span class="nt">--out-dir</span> mat/
@@ -306,7 +344,13 @@ imago build corpus.fa <span class="nt">--patFile</span> patterns.txt
       <td><code class="language-plaintext highlighter-rouge">--normalize</code></td>
       <td><code class="language-plaintext highlighter-rouge">-n</code></td>
       <td><code class="language-plaintext highlighter-rouge">true</code></td>
-      <td>Divide by valid-window count</td>
+      <td>Divide by valid-window count (abundance only)</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--metric</code></td>
+      <td> </td>
+      <td><code class="language-plaintext highlighter-rouge">abundance</code></td>
+      <td><code class="language-plaintext highlighter-rouge">abundance</code>, <code class="language-plaintext highlighter-rouge">prevalence</code>, or <code class="language-plaintext highlighter-rouge">multiplicity</code></td>
     </tr>
     <tr>
       <td><code class="language-plaintext highlighter-rouge">--verbose</code></td>
@@ -317,10 +361,44 @@ imago build corpus.fa <span class="nt">--patFile</span> patterns.txt
   </tbody>
 </table>
 
-<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Default: binary float vectors</span>
+<p><code class="language-plaintext highlighter-rouge">--metric</code> selects which quantity is written to the output vector at each position:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Metric</th>
+      <th>Formula</th>
+      <th>Requires</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">abundance</code></td>
+      <td>C / N (occurrences / valid windows)</td>
+      <td>any count mode</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">prevalence</code></td>
+      <td>R / M (supporting records / eligible records)</td>
+      <td><code class="language-plaintext highlighter-rouge">presence</code> or <code class="language-plaintext highlighter-rouge">both</code></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">multiplicity</code></td>
+      <td>C / R (occurrences / supporting records)</td>
+      <td><code class="language-plaintext highlighter-rouge">both</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Using <code class="language-plaintext highlighter-rouge">--metric prevalence</code> or <code class="language-plaintext highlighter-rouge">--metric multiplicity</code> against matrices built with <code class="language-plaintext highlighter-rouge">--count-mode occurrences</code> will emit a warning and return zeros for those metrics.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># Default: abundance (occurrence frequency) as binary float</span>
 imago score query.fa <span class="nt">--matrix-dir</span> matrices/
 
-<span class="c"># TSV, with 50-base moving average</span>
+<span class="c"># Prevalence profile: fraction of corpus records containing each word</span>
+imago score query.fa <span class="nt">--matrix-dir</span> matrices/ <span class="nt">--metric</span> prevalence <span class="nt">--out-fmt</span> tsv
+
+<span class="c"># TSV with 50-base moving average</span>
 imago score query.fa <span class="nt">--out-fmt</span> tsv <span class="nt">--average</span> 50
 
 <span class="c"># bedGraph for IGV, specifying chromosome name</span>
@@ -361,6 +439,16 @@ imago score assembly.fa <span class="nt">--min-len</span> 1000
       <td>Output format</td>
     </tr>
     <tr>
+      <td><code class="language-plaintext highlighter-rouge">--countMode</code></td>
+      <td><code class="language-plaintext highlighter-rouge">occurrences</code></td>
+      <td>What to track per word</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--metric</code></td>
+      <td><code class="language-plaintext highlighter-rouge">abundance</code></td>
+      <td>Metric to write to output vectors</td>
+    </tr>
+    <tr>
       <td><code class="language-plaintext highlighter-rouge">--jobs</code></td>
       <td><code class="language-plaintext highlighter-rouge">0</code></td>
       <td>Parallel jobs for counting phase</td>
@@ -370,6 +458,10 @@ imago score assembly.fa <span class="nt">--min-len</span> 1000
 
 <div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># All in one — 10 patterns, TSV output</span>
 imago run corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--out-fmt</span> tsv
+
+<span class="c"># Track both occurrence and prevalence, then output prevalence vectors</span>
+imago run promoters.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="se">\</span>
+  <span class="nt">--count-mode</span> both <span class="nt">--metric</span> prevalence <span class="nt">--out-fmt</span> tsv
 
 <span class="c"># Double strand, bedGraph, 100-base smoothing</span>
 imago run genome.fa <span class="nt">--strand</span> double <span class="nt">--out-fmt</span> bedgraph <span class="nt">--average</span> 100
@@ -396,9 +488,14 @@ imago run genome.fa <span class="nt">--strand</span> double <span class="nt">--o
   total length : 12
   strand       : single
   valid windows: 169857
+  records      : 3
+  count mode   : occurrences
+  prevalence   : no
   matrix dim   : 64 × 64  (4^3)
   row storage  : square (single-strand)
 </code></pre></div></div>
+
+<p>When built with <code class="language-plaintext highlighter-rouge">--count-mode both</code>, the output also shows <code class="language-plaintext highlighter-rouge">prevalence: yes</code> and <code class="language-plaintext highlighter-rouge">records</code> reflects the number of eligible input sequences (those long enough to yield at least one counting window).</p>
 
 <hr />
 

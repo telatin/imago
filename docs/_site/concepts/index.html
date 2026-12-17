@@ -206,6 +206,97 @@ O O O - - - - - - O O O  ← reversed
 
 <hr />
 
+<h2 id="comparative-metrics">Comparative metrics</h2>
+
+<p>The same frequency matrix can be read in three complementary ways depending on what biological question you are asking.</p>
+
+<h3 id="abundance">Abundance</h3>
+
+<p>The default metric. For each position in a scored sequence, the value is the <strong>occurrence frequency</strong> of the matching spaced word in the corpus:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>abundance(w) = C / N
+</code></pre></div></div>
+
+<p>where C is the total number of times word <em>w</em> was seen across all windows in the corpus, and N is the total number of valid windows. High abundance means the word appeared often in aggregate — it may be highly repeated within a small number of sequences, or modestly common across many.</p>
+
+<h3 id="prevalence">Prevalence</h3>
+
+<p>Prevalence answers a different question: <strong>how widely distributed</strong> is this word across the input sequences?</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>prevalence(w) = R / M
+</code></pre></div></div>
+
+<p>where R is the number of corpus records (sequences) containing <em>w</em> at least once, and M is the number of records long enough to yield at least one valid window. A prevalence of 0.9 means 90 % of corpus sequences contain the word.</p>
+
+<p>Consider these hypothetical counts from 100 sequences:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Word</th>
+      <th style="text-align: right">Occurrences (C)</th>
+      <th style="text-align: right">Supporting records (R)</th>
+      <th style="text-align: right">Prevalence (R/M)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>A</td>
+      <td style="text-align: right">1,000</td>
+      <td style="text-align: right">2</td>
+      <td style="text-align: right">2 %</td>
+    </tr>
+    <tr>
+      <td>B</td>
+      <td style="text-align: right">150</td>
+      <td style="text-align: right">90</td>
+      <td style="text-align: right">90 %</td>
+    </tr>
+    <tr>
+      <td>C</td>
+      <td style="text-align: right">100</td>
+      <td style="text-align: right">10</td>
+      <td style="text-align: right">10 %</td>
+    </tr>
+    <tr>
+      <td>D</td>
+      <td style="text-align: right">95</td>
+      <td style="text-align: right">95</td>
+      <td style="text-align: right">95 %</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>A ranked-by-abundance model puts word A first. A prevalence model puts D first. Both views are correct — they characterise different properties of the corpus.</p>
+
+<p>Prevalence is especially useful when sequences are biological units (promoters, operons, genes) and you want to find words shared across many of them, rather than words concentrated in a few highly repetitive sequences.</p>
+
+<h3 id="multiplicity">Multiplicity</h3>
+
+<p>Multiplicity is the ratio of occurrences to supporting records:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>multiplicity(w) = C / R
+</code></pre></div></div>
+
+<p>It measures the <strong>mean copy count per carrier sequence</strong>. Word A above has a multiplicity of 500 (concentrated in two sequences with many copies each); word D has a multiplicity of 1 (each carrying sequence contains the word exactly once).</p>
+
+<h3 id="enabling-prevalence-tracking">Enabling prevalence tracking</h3>
+
+<p>Prevalence and multiplicity require a second counter per word. Enable it at build time:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago build corpus.fa <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="nt">--count-mode</span> both
+</code></pre></div></div>
+
+<p>Then select the metric at score time:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago score query.fa <span class="nt">--matrix-dir</span> matrices/ <span class="nt">--metric</span> prevalence <span class="nt">--out-fmt</span> tsv
+imago score query.fa <span class="nt">--matrix-dir</span> matrices/ <span class="nt">--metric</span> multiplicity <span class="nt">--out-fmt</span> tsv
+</code></pre></div></div>
+
+<p>The <code class="language-plaintext highlighter-rouge">--count-mode occurrences</code> default (the original behaviour) is unchanged — no extra memory or time is used unless you opt in.</p>
+
+<hr />
+
 <h2 id="applications">Applications</h2>
 
 <h3 id="repeat-detection">Repeat detection</h3>

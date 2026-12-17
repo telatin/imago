@@ -335,7 +335,62 @@ imago info matrices_ds/OOO------OOO.imago
 
 <hr />
 
-<h2 id="step-10--comparative-analysis">Step 10 — Comparative analysis</h2>
+<h2 id="step-10--prevalence-and-multiplicity-profiles">Step 10 — Prevalence and multiplicity profiles</h2>
+
+<p>By default imago records total occurrence counts. To also track how many sequences contain each word, rebuild with <code class="language-plaintext highlighter-rouge">--count-mode both</code>:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago build test.fa <span class="se">\</span>
+  <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="se">\</span>
+  <span class="nt">--count-mode</span> both <span class="se">\</span>
+  <span class="nt">--out-dir</span> matrices_prev/
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">imago info</code> now shows the extra data stored in each matrix:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>matrices_prev/OOO------OOO.imago
+  pattern      : OOO------OOO
+  ...
+  valid windows: 169857
+  records      : 3
+  count mode   : both
+  prevalence   : yes
+  ...
+</code></pre></div></div>
+
+<p>Score with <code class="language-plaintext highlighter-rouge">--metric prevalence</code> to get a vector where each position holds R/M — the fraction of corpus sequences containing the word centered at that position:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago score test.fa <span class="se">\</span>
+  <span class="nt">--matrix-dir</span> matrices_prev/ <span class="se">\</span>
+  <span class="nt">--metric</span> prevalence <span class="se">\</span>
+  <span class="nt">--out-fmt</span> tsv <span class="se">\</span>
+  <span class="nt">--out-dir</span> prev_vectors/
+</code></pre></div></div>
+
+<p>Or use <code class="language-plaintext highlighter-rouge">--metric multiplicity</code> to get C/R, the mean number of copies per carrier sequence. High multiplicity identifies words that are tandemly repeated within individual sequences rather than spread across the corpus.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago score test.fa <span class="se">\</span>
+  <span class="nt">--matrix-dir</span> matrices_prev/ <span class="se">\</span>
+  <span class="nt">--metric</span> multiplicity <span class="se">\</span>
+  <span class="nt">--out-fmt</span> tsv <span class="se">\</span>
+  <span class="nt">--out-dir</span> mult_vectors/
+</code></pre></div></div>
+
+<p>The same <code class="language-plaintext highlighter-rouge">--metric</code> flag works with <code class="language-plaintext highlighter-rouge">imago run</code> for a single-command workflow:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>imago run test.fa <span class="se">\</span>
+  <span class="nt">--def</span> 6 <span class="nt">--undef</span> 6 <span class="se">\</span>
+  <span class="nt">--count-mode</span> both <span class="se">\</span>
+  <span class="nt">--metric</span> prevalence <span class="se">\</span>
+  <span class="nt">--out-fmt</span> tsv
+</code></pre></div></div>
+
+<div class="tip">
+<p>Use <strong>abundance</strong> to find frequently occurring words in the corpus. Use <strong>prevalence</strong> to find words shared across many sequences. Use <strong>multiplicity</strong> to identify tandem-repeat hotspots within individual sequences.</p>
+</div>
+
+<hr />
+
+<h2 id="step-11--comparative-analysis">Step 11 — Comparative analysis</h2>
 
 <p>Suppose you have two corpora — one repeat-rich, one unique-sequence — and you want to highlight positions in a query that look like repeats relative to unique sequence:</p>
 
@@ -359,7 +414,7 @@ Negative values → positions that look more like unique sequence.</p>
 
 <ul>
   <li>Run <code class="language-plaintext highlighter-rouge">imago &lt;subcommand&gt; --help</code> for the full option list of any command.</li>
-  <li>See the <a href="../concepts/">Concepts</a> page for the mathematics behind the method.</li>
+  <li>See the <a href="../concepts/">Concepts</a> page for the mathematics behind the method, including the abundance / prevalence / multiplicity framework.</li>
   <li>See the <a href="../usage/">Usage</a> page for a complete reference of every option.</li>
   <li>For large genomes, compile with a larger thread pool: <code class="language-plaintext highlighter-rouge">nim c -d:release -d:ThreadPoolSize=24 -o:imago imago.nim</code>.</li>
 </ul>

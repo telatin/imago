@@ -7,11 +7,13 @@ title: Introduction
   <img src="{{ '/logo-imago.svg' | relative_url }}" alt="imago logo" width="420" style="margin-bottom:1rem">
   <p class="hero-eyebrow">sequence analysis · bioinformatics</p>
   <h1 class="hero-title">imago</h1>
-  <p class="hero-lead">Spaced-word image vectors for DNA sequences</p>
+  <p class="hero-lead">Comparative positional profiling of DNA sequences</p>
   <p class="hero-body">
     imago builds corpus-level frequency models from DNA using gapped patterns,
     then encodes each sequence position as a weighted score — turning biology
     into navigable signal for repeat detection, comparative genomics, and more.
+    Score positions by occurrence frequency, sequence prevalence, or per-record
+    multiplicity.
   </p>
   <div class="cta-row">
     <a href="tutorial/" class="btn btn-primary">Get started →</a>
@@ -46,6 +48,11 @@ For each sequence in a corpus, imago slides every pattern across every position 
     <h3>Double-strand aware</h3>
     <p>Canonical-word folding collapses a word and its reverse complement to a single matrix cell, halving storage and counting each biological event once.</p>
   </div>
+  <div class="feature-card">
+    <div class="feature-icon">◉</div>
+    <h3>Abundance, prevalence, multiplicity</h3>
+    <p>Beyond raw occurrence counts: track how many sequences contain each word (prevalence) and how many copies per carrier (multiplicity) — a Weeder-inspired comparative framework.</p>
+  </div>
 </div>
 
 ## Install
@@ -75,10 +82,14 @@ imago list --def 6 --undef 6
 # Build frequency matrices from a FASTA corpus (parallel)
 imago build corpus.fa --def 6 --undef 6 --out-dir matrices/
 
-# Score query sequences → TSV image vectors
+# Score query sequences → TSV image vectors (occurrence frequency)
 imago score query.fa --matrix-dir matrices/ --out-fmt tsv --out-dir vectors/
 
-# Or do both in a single command (in-memory, no disk matrices)
+# Track prevalence (fraction of corpus sequences containing each word)
+imago build corpus.fa --def 6 --undef 6 --count-mode both --out-dir matrices/
+imago score query.fa  --matrix-dir matrices/ --metric prevalence --out-fmt tsv
+
+# Or do everything in a single command (in-memory, no disk matrices)
 imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
 ```
 
@@ -89,7 +100,7 @@ imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
   </a>
   <a href="usage/" class="nav-card">
     <h3>Usage →</h3>
-    <p>Complete CLI reference for all nine subcommands and every option.</p>
+    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code> and <code>--metric</code>.</p>
   </a>
   <a href="tutorial/" class="nav-card">
     <h3>Tutorial →</h3>

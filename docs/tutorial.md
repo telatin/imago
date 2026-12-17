@@ -302,7 +302,67 @@ The *triangular* row storage reflects canonical-word folding: for each pair `(w,
 
 ---
 
-## Step 10 — Comparative analysis
+## Step 10 — Prevalence and multiplicity profiles
+
+By default imago records total occurrence counts. To also track how many sequences contain each word, rebuild with `--count-mode both`:
+
+```bash
+imago build test.fa \
+  --def 6 --undef 6 \
+  --count-mode both \
+  --out-dir matrices_prev/
+```
+
+`imago info` now shows the extra data stored in each matrix:
+
+```
+matrices_prev/OOO------OOO.imago
+  pattern      : OOO------OOO
+  ...
+  valid windows: 169857
+  records      : 3
+  count mode   : both
+  prevalence   : yes
+  ...
+```
+
+Score with `--metric prevalence` to get a vector where each position holds R/M — the fraction of corpus sequences containing the word centered at that position:
+
+```bash
+imago score test.fa \
+  --matrix-dir matrices_prev/ \
+  --metric prevalence \
+  --out-fmt tsv \
+  --out-dir prev_vectors/
+```
+
+Or use `--metric multiplicity` to get C/R, the mean number of copies per carrier sequence. High multiplicity identifies words that are tandemly repeated within individual sequences rather than spread across the corpus.
+
+```bash
+imago score test.fa \
+  --matrix-dir matrices_prev/ \
+  --metric multiplicity \
+  --out-fmt tsv \
+  --out-dir mult_vectors/
+```
+
+The same `--metric` flag works with `imago run` for a single-command workflow:
+
+```bash
+imago run test.fa \
+  --def 6 --undef 6 \
+  --count-mode both \
+  --metric prevalence \
+  --out-fmt tsv
+```
+
+<div class="tip">
+<p>Use <strong>abundance</strong> to find frequently occurring words in the corpus. Use <strong>prevalence</strong> to find words shared across many sequences. Use <strong>multiplicity</strong> to identify tandem-repeat hotspots within individual sequences.</p>
+</div>
+
+---
+
+## Step 11 — Comparative analysis
 
 Suppose you have two corpora — one repeat-rich, one unique-sequence — and you want to highlight positions in a query that look like repeats relative to unique sequence:
 
@@ -326,6 +386,6 @@ Negative values → positions that look more like unique sequence.
 ## Next steps
 
 - Run `imago <subcommand> --help` for the full option list of any command.
-- See the [Concepts](../concepts/) page for the mathematics behind the method.
+- See the [Concepts](../concepts/) page for the mathematics behind the method, including the abundance / prevalence / multiplicity framework.
 - See the [Usage](../usage/) page for a complete reference of every option.
 - For large genomes, compile with a larger thread pool: `nim c -d:release -d:ThreadPoolSize=24 -o:imago imago.nim`.

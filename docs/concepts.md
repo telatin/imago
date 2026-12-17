@@ -140,6 +140,72 @@ Passing `--average N` applies a centered moving average with window _N_ before w
 
 ---
 
+## Comparative metrics
+
+The same frequency matrix can be read in three complementary ways depending on what biological question you are asking.
+
+### Abundance
+
+The default metric. For each position in a scored sequence, the value is the **occurrence frequency** of the matching spaced word in the corpus:
+
+```
+abundance(w) = C / N
+```
+
+where C is the total number of times word _w_ was seen across all windows in the corpus, and N is the total number of valid windows. High abundance means the word appeared often in aggregate — it may be highly repeated within a small number of sequences, or modestly common across many.
+
+### Prevalence
+
+Prevalence answers a different question: **how widely distributed** is this word across the input sequences?
+
+```
+prevalence(w) = R / M
+```
+
+where R is the number of corpus records (sequences) containing _w_ at least once, and M is the number of records long enough to yield at least one valid window. A prevalence of 0.9 means 90 % of corpus sequences contain the word.
+
+Consider these hypothetical counts from 100 sequences:
+
+| Word | Occurrences (C) | Supporting records (R) | Prevalence (R/M) |
+|---|---:|---:|---:|
+| A | 1,000 | 2 | 2 % |
+| B | 150 | 90 | 90 % |
+| C | 100 | 10 | 10 % |
+| D | 95 | 95 | 95 % |
+
+A ranked-by-abundance model puts word A first. A prevalence model puts D first. Both views are correct — they characterise different properties of the corpus.
+
+Prevalence is especially useful when sequences are biological units (promoters, operons, genes) and you want to find words shared across many of them, rather than words concentrated in a few highly repetitive sequences.
+
+### Multiplicity
+
+Multiplicity is the ratio of occurrences to supporting records:
+
+```
+multiplicity(w) = C / R
+```
+
+It measures the **mean copy count per carrier sequence**. Word A above has a multiplicity of 500 (concentrated in two sequences with many copies each); word D has a multiplicity of 1 (each carrying sequence contains the word exactly once).
+
+### Enabling prevalence tracking
+
+Prevalence and multiplicity require a second counter per word. Enable it at build time:
+
+```bash
+imago build corpus.fa --def 6 --undef 6 --count-mode both
+```
+
+Then select the metric at score time:
+
+```bash
+imago score query.fa --matrix-dir matrices/ --metric prevalence --out-fmt tsv
+imago score query.fa --matrix-dir matrices/ --metric multiplicity --out-fmt tsv
+```
+
+The `--count-mode occurrences` default (the original behaviour) is unchanged — no extra memory or time is used unless you opt in.
+
+---
+
 ## Applications
 
 ### Repeat detection
