@@ -1,5 +1,5 @@
 ## imago — spaced-word image vectors for DNA sequences
-## v0.1.0
+## v0.2.0
 ##
 ## A modern reimplementation of DNAC (Campagna, 2007).
 ## Spaced-word (gapped pattern) frequency matrices → per-sequence
@@ -12,7 +12,7 @@
 ## Build:   nim c -d:release -o:imago imago.nim
 ## Install: nimble install cligen readfx
 
-import std/[strutils, strformat, math, streams, sequtils, sets, os, terminal, times]
+import std/[strutils, strformat, math, streams, sequtils, sets, os, terminal, times, random]
 import readfx
 import cligen
 import malebolgia
@@ -30,7 +30,7 @@ func makeEncTable(): array[256, int8] =
 
 const BASE_ENC = makeEncTable()
 
-const IMAGO_VERSION = "0.1.0"
+const IMAGO_VERSION = "0.2.0"
 
 # ══════════════════════════════════════════════════════════════════════
 # Pattern
@@ -192,17 +192,28 @@ func encodeWord(s: string; start: int; positions: seq[int]): int =
 
 func getCell(m: Matrix; word: int): (int, int) =
   ## Return (row, col) for word in m.
+  ##
+  ## Double-strand convention: row = lo-half, col = hi-half of the canonical
+  ## word (canonical = min(word, rcWord) under integer ordering).
+  ##
+  ## Row r is allocated revcomp[r]+1 columns (triangular storage).
+  ## Safety invariant — col ≤ revcomp[row] always holds:
+  ##   • canon = word  (word ≤ rcWord): col = hi ≤ revcomp[lo] = revcomp[row]
+  ##     because hi > revcomp[lo] would imply word > rcWord, contradiction.
+  ##   • canon = rcWord (word > rcWord): col = revcomp[lo] ≤ hi = revcomp[row]
+  ##     by the symmetric argument.
+  ## Note: (row=lo, col=hi) is the OPPOSITE of what the early roadmap draft
+  ## described; the roadmap convention (row=hi, col=lo) would produce
+  ## out-of-bounds accesses and was a documentation error, not a code bug.
   let half = m.pat.def div 2
   let mask = (1 shl (2 * half)) - 1
   if m.strand == Single:
     result = ((word shr (2 * half)) and mask, word and mask)
   else:
-    # Canonical = min(word, reverse-complement)
     let lo = word and mask
     let hi = (word shr (2 * half)) and mask
     let rcWord = (m.revcomp[lo] shl (2 * half)) or m.revcomp[hi]
     let canon  = if word <= rcWord: word else: rcWord
-    # Double-strand convention: row = lo-half, col = hi-half of canonical
     result = (canon and mask, (canon shr (2 * half)) and mask)
 
 proc countSeq(m: Matrix; s: string) =
@@ -467,20 +478,44 @@ proc writeVec(v: seq[float32]; name, chrom, outDir: string; fmt: OutFmt) =
   of ofBedGraph: writeBedGraph(v, name, chrom, path)
 
 proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool;
-              metric: Metric = mAbundance): seq[float32] =
+              metric: Metric = mAbundance;
+              logScale: bool = false;
+              minPrev: float32 = 0.0): seq[float32] =
+  ## Score sequence s against all matrices, returning a per-position vector.
+  ##
+  ## Each position receives the mean score across patterns.  For abundance,
+  ## scores are normalised as count/validWindows before averaging.  With
+  ## --log-scale the per-pattern value is mapped through
+  ## log2(1 + 1_000_000 * normalised_freq) so that rare and common words
+  ## occupy a comparable dynamic range in genome-browser tracks.
+  ##
+  ## --min-prevalence filters words that appear in fewer than the given
+  ## fraction of corpus records; requires matrices built with
+  ## --count-mode presence or both.
   result = newSeq[float32](s.len)
   for m in matrices:
     let plen = m.pat.patLen
     if s.len < plen: continue
     let half = plen div 2
+    let hasSupport = minPrev > 0.0 and m.supportRows.len > 0 and m.nRecords > 0
     for start in 0 .. s.len - plen:
-      let val = case metric
+      # Min-prevalence gate: skip word if it is too rare in the corpus.
+      if hasSupport:
+        let word = encodeWord(s, start, m.pat.positions)
+        if word >= 0:
+          let (r, c) = m.getCell(word)
+          if c < m.supportRows[r].len:
+            let prev = float32(m.supportRows[r][c]) / float32(m.nRecords)
+            if prev < minPrev: continue
+      let raw = case metric
         of mAbundance:
           let norm = if normalize and m.validWindows > 0:
                        float32(m.validWindows) else: 1.0'f32
           m.queryWord(s, start) / norm
         else:
           queryMetric(m, s, start, metric)
+      let val = if logScale: log2(1.0'f32 + 1_000_000.0'f32 * raw)
+                else: raw
       result[start + half] += val
   let nPat = float32(matrices.len)
   for x in result.mitems: x /= nPat
@@ -567,6 +602,20 @@ proc list(
     i.inc
 
 # ══════════════════════════════════════════════════════════════════════
+# Corpus subsampling helper
+# ══════════════════════════════════════════════════════════════════════
+
+proc subsampleSeqs(seqs: var seq[string]; maxSeqs: int; seed: int) =
+  ## Randomly subsample seqs in-place to at most maxSeqs entries.
+  ## seed=0 uses the current wall-clock time (non-reproducible).
+  if maxSeqs <= 0 or seqs.len <= maxSeqs: return
+  let effectiveSeed = if seed != 0: seed else: int(getTime().toUnix)
+  var rng = initRand(effectiveSeed)
+  rng.shuffle(seqs)
+  seqs.setLen(maxSeqs)
+  logInfo(&"Subsampled corpus to {maxSeqs} sequences (seed={effectiveSeed})")
+
+# ══════════════════════════════════════════════════════════════════════
 # Subcommand: count
 # ══════════════════════════════════════════════════════════════════════
 
@@ -581,6 +630,8 @@ proc build(
     strand:    string = "single",
     patFile:   string = "",
     countMode: string = "occurrences",
+    maxSeqs:   int    = 0,
+    seed:      int64  = 0,
     jobs:      int    = 0,
     verbose:   bool   = false,
 ) =
@@ -591,12 +642,16 @@ proc build(
   ## thread pool size).  Use --jobs 1 for sequential/debug mode.
   ## Override pool size at compile time: nim c -d:ThreadPoolSize=16 …
   ##
+  ## --max-seqs N randomly subsamples the corpus to N sequences before
+  ## counting.  --seed S makes the selection reproducible (seed=0 uses
+  ## wall-clock time).
+  ##
   ## Matrices are saved to <out-dir>/<pattern>.imago.
   ##
   ## Examples:
   ##   imago build genome.fa --def 6 --undef 6
   ##   imago build a.fa b.fa --strand double --out-dir mat/
-  ##   imago build genome.fa --jobs 1   # sequential, useful for debugging
+  ##   imago build reads.fa --max-seqs 10000 --seed 42
 
   if inputs.len == 0: die("No input files.")
   let sm   = resolveStrand(strand)
@@ -612,6 +667,8 @@ proc build(
       gSharedSeqs.add(rec.sequence)
       nSeqs.inc
   clearTick()
+  subsampleSeqs(gSharedSeqs, maxSeqs, seed)
+  nSeqs = gSharedSeqs.len
   gInputPaths = inputs
   let patDesc = if maxUndef >= 0: &"undef=0..{maxUndef}" else: &"undef={undef}"
   logInfo(&"{pats.len} pattern(s)  strand={strand}  def={def}  {patDesc}  seqs={nSeqs}")
@@ -647,22 +704,31 @@ proc build(
 # ══════════════════════════════════════════════════════════════════════
 
 proc score(
-    inputs:    seq[string],
-    matrixDir: string = "matrices",
-    outDir:    string = "vectors",
-    outFmt:    string = "float",
-    average:   int    = 0,
-    chrom:     string = "chr1",
-    minLen:    int    = 0,
-    normalize: bool   = true,
-    metric:    string = "abundance",
-    verbose:   bool   = false,
+    inputs:        seq[string],
+    matrixDir:     string  = "matrices",
+    outDir:        string  = "vectors",
+    outFmt:        string  = "float",
+    average:       int     = 0,
+    chrom:         string  = "chr1",
+    minLen:        int     = 0,
+    normalize:     bool    = true,
+    metric:        string  = "abundance",
+    logScale:      bool    = false,
+    minPrevalence: float   = 0.0,
+    verbose:       bool    = false,
 ) =
   ## Score sequences against saved matrices → image vectors.
   ##
   ## For each sequence, position i of the output vector holds the
-  ## average spaced-word corpus frequency centered at that position,
-  ## summed over all patterns then divided by the pattern count.
+  ## mean normalised spaced-word frequency across all patterns centered
+  ## at that position.  Abundance scores are divided by the corpus
+  ## validWindows count so that all patterns are on a comparable scale.
+  ##
+  ## --log-scale applies log2(1 + 1_000_000 × freq) per pattern before
+  ## averaging, compressing the dynamic range for genome-browser tracks.
+  ##
+  ## --min-prevalence N (0–1) suppresses words that appear in fewer than
+  ## fraction N of corpus records; requires --count-mode presence or both.
   ##
   ## Output formats:
   ##   float    — raw binary float32 (DNAC-compatible, default)
@@ -671,7 +737,8 @@ proc score(
   ##
   ## Examples:
   ##   imago score --inputs query.fa --matrix-dir mat/ --out-fmt tsv
-  ##   imago score --inputs genome.fa --out-fmt bedgraph --chrom chr4
+  ##   imago score --inputs genome.fa --out-fmt bedgraph --chrom chr4 --log-scale
+  ##   imago score --inputs genome.fa --min-prevalence 0.01 --out-fmt bedgraph
 
   if inputs.len == 0: die("No input files.")
   var matPaths: seq[string]
@@ -691,7 +758,13 @@ proc score(
       if m.supportRows.len == 0:
         logWarn("--metric=" & metric & " requested but matrices have no prevalence data; rebuild with --count-mode presence or both")
         break
+  if minPrevalence > 0.0:
+    for m in matrices:
+      if m.supportRows.len == 0:
+        logWarn("--min-prevalence requested but matrices have no support data; rebuild with --count-mode presence or both")
+        break
 
+  let minPrev = float32(minPrevalence)
   for inp in inputs:
     for rec in readFQ(inp):
       let name = rec.name.splitWhitespace()[0]
@@ -700,7 +773,7 @@ proc score(
         logWarn(&"skipping {name} (len={s.len} < --min-len={minLen})"); continue
 
       tick(&"scoring {name}  {s.len} bp  {matrices.len} patterns…")
-      var v = scoreSeq(s, matrices, normalize, met)
+      var v = scoreSeq(s, matrices, normalize, met, logScale, minPrev)
       if average > 1: v = movingAvg(v, average)
       writeVec(v, name, chrom, outDir, fmt)
       if verbose: logInfo(&"wrote {outDir / name & fmtExt(fmt)}")
@@ -712,23 +785,27 @@ proc score(
 # ══════════════════════════════════════════════════════════════════════
 
 proc run(
-    inputs:    seq[string],
-    outDir:    string = "output",
-    def:       int    = 8,
-    undef:     int    = 4,
-    maxUndef:  int    = -1,
-    maxPat:    int    = 0,
-    locked:    bool   = true,
-    strand:    string = "single",
-    patFile:   string = "",
-    countMode: string = "occurrences",
-    outFmt:    string = "float",
-    average:   int    = 0,
-    chrom:     string = "chr1",
-    normalize: bool   = true,
-    metric:    string = "abundance",
-    jobs:      int    = 0,
-    verbose:   bool   = false,
+    inputs:        seq[string],
+    outDir:        string  = "output",
+    def:           int     = 8,
+    undef:         int     = 4,
+    maxUndef:      int     = -1,
+    maxPat:        int     = 0,
+    locked:        bool    = true,
+    strand:        string  = "single",
+    patFile:       string  = "",
+    countMode:     string  = "occurrences",
+    outFmt:        string  = "float",
+    average:       int     = 0,
+    chrom:         string  = "chr1",
+    normalize:     bool    = true,
+    metric:        string  = "abundance",
+    logScale:      bool    = false,
+    minPrevalence: float   = 0.0,
+    maxSeqs:       int     = 0,
+    seed:          int     = 0,
+    jobs:          int     = 0,
+    verbose:       bool    = false,
 ) =
   ## Combined count + score pipeline (no intermediate matrix files).
   ##
@@ -736,8 +813,10 @@ proc run(
   ## parallel (phase 1), then sequences are scored against the resulting
   ## matrices (phase 2).  Use --jobs 1 for sequential/debug mode.
   ##
-  ## Example:
+  ## Examples:
   ##   imago run corpus.fa --def 6 --undef 6 --out-fmt tsv
+  ##   imago run corpus.fa --def 12 --max-undef 6 --log-scale --out-fmt bedgraph
+  ##   imago run corpus.fa --max-seqs 5000 --seed 42 --def 10 --undef 4
 
   if inputs.len == 0: die("No input files.")
   let sm   = resolveStrand(strand)
@@ -755,6 +834,8 @@ proc run(
       gSharedSeqs.add(rec.sequence)
       nSeqs.inc
   clearTick()
+  subsampleSeqs(gSharedSeqs, maxSeqs, seed)
+  nSeqs = gSharedSeqs.len
   gInputPaths = inputs
   logInfo(&"{pats.len} pattern(s)  strand={strand}  out-fmt={outFmt}  seqs={nSeqs}")
 
@@ -790,11 +871,17 @@ proc run(
       if m.supportRows.len == 0:
         logWarn("--metric=" & metric & " requested but matrices have no prevalence data; rebuild with --count-mode presence or both")
         break
+  if minPrevalence > 0.0:
+    for m in gRunMatrices:
+      if m.supportRows.len == 0:
+        logWarn("--min-prevalence requested but matrices have no support data; rebuild with --count-mode presence or both")
+        break
+  let minPrev = float32(minPrevalence)
   for inp in inputs:
     for rec in readFQ(inp):
       let name = rec.name.splitWhitespace()[0]
       tick(&"  {name}  {rec.sequence.len} bp")
-      var v = scoreSeq(rec.sequence, gRunMatrices, normalize, met)
+      var v = scoreSeq(rec.sequence, gRunMatrices, normalize, met, logScale, minPrev)
       if average > 1: v = movingAvg(v, average)
       writeVec(v, name, chrom, outDir, fmt)
       if verbose: logInfo(&"  → {outDir / name & fmtExt(fmt)}")
