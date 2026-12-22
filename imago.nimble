@@ -1,5 +1,5 @@
 # Package
-version       = "0.2.0"
+version       = "0.3.0"
 author        = "Andrea Telatin, Quadram Institute Bioscience"
 description   = "Spaced-word image vectors for DNA sequences"
 license       = "MIT"
