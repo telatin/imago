@@ -1380,6 +1380,276 @@ proc words(
     echo line
 
 # ══════════════════════════════════════════════════════════════════════
+# Enrichment statistics helpers
+# ══════════════════════════════════════════════════════════════════════
+
+func lnchoose(n, k: int64): float =
+  ## Log binomial coefficient via lgamma.
+  if k < 0 or k > n: return NegInf
+  if k == 0 or k == n: return 0.0
+  lgamma(float(n) + 1.0) - lgamma(float(k) + 1.0) - lgamma(float(n - k) + 1.0)
+
+func fisherOneGreater(a, b, c, d: int64): float =
+  ## One-sided Fisher's exact p-value P(X >= a | row/column totals fixed).
+  ## 2×2 layout:  fg_yes=a  fg_no=b  /  bg_yes=c  bg_no=d.
+  let N = a + b + c + d
+  let K = a + c          # column-1 total (word-positive observations)
+  let n = a + b          # row-1 total    (foreground total)
+  if N <= 0 or n <= 0 or K <= 0: return 1.0
+  let lo = max(0'i64, n + K - N)
+  let hi = min(n, K)
+  if a < lo or a > hi: return 1.0
+  # For large marginals the loop would be too large; fall back to normal approx.
+  if n > 100_000 or K > 100_000:
+    let pPool = float(K) / float(N)
+    let n1    = float(n)
+    let n2    = float(N - n)
+    if pPool <= 0.0 or pPool >= 1.0 or n2 <= 0.0: return 1.0
+    let z = (float(a) / n1 - float(c) / n2) /
+            sqrt(pPool * (1.0 - pPool) * (1.0 / n1 + 1.0 / n2))
+    return 0.5 * erfc(z / sqrt(2.0))
+  # Exact hypergeometric tail P(X >= a).
+  # Loop runs at most min(n,K)+1 times; fast for small gene sets.
+  let nIter = int(hi - lo) + 1
+  var logPs = newSeq[float](nIter)
+  for i in 0 ..< nIter:
+    let k = lo + int64(i)
+    logPs[i] = lnchoose(K, k) + lnchoose(N - K, n - k) - lnchoose(N, n)
+  # Normalise relative to max log-probability for numerical stability.
+  let maxLP = logPs.max
+  var total = 0.0
+  var tail  = 0.0
+  for i, lp in logPs:
+    let p = exp(lp - maxLP)
+    total += p
+    if lo + int64(i) >= a: tail += p
+  if total > 0.0: tail / total else: 1.0
+
+func twoProportionZGreater(a, b, c, d: int64): float =
+  ## One-sided z-test p-value P(fg proportion > bg proportion).
+  let n1 = float(a + b)
+  let n2 = float(c + d)
+  if n1 <= 0.0 or n2 <= 0.0: return 1.0
+  let pPool = float(a + c) / float(a + b + c + d)
+  if pPool <= 0.0 or pPool >= 1.0: return 1.0
+  let z = (float(a) / n1 - float(c) / n2) /
+          sqrt(pPool * (1.0 - pPool) * (1.0 / n1 + 1.0 / n2))
+  0.5 * erfc(z / sqrt(2.0))
+
+proc bhFDR(pvals: seq[float]): seq[float] =
+  ## Benjamini-Hochberg adjusted p-values (step-up), clamped to [0, 1].
+  let m = pvals.len
+  result = newSeq[float](m)
+  if m == 0: return
+  var order = toSeq(0 ..< m)
+  order.sort(proc(a, b: int): int = cmp(pvals[a], pvals[b]))
+  var minSoFar = 1.0
+  for rank in countdown(m - 1, 0):
+    let i = order[rank]
+    let adj = pvals[i] * float(m) / float(rank + 1)
+    minSoFar = min(adj, minSoFar)
+    result[i] = min(minSoFar, 1.0)
+
+# ══════════════════════════════════════════════════════════════════════
+# Subcommand: enrich
+# ══════════════════════════════════════════════════════════════════════
+
+type EnrichRow = object
+  pattern:    string
+  word:       string
+  fgCount:    int64
+  fgTotal:    int64
+  bgCount:    int64
+  bgTotal:    int64
+  log2Enrich: float
+  pval:       float
+  padj:       float
+
+proc buildEnrichMatrices(inputs: seq[string]; pats: seq[Pattern];
+                         sm: StrandMode; cm: CountMode): seq[Matrix] =
+  ## Build matrices sequentially from FASTA/FASTQ (no intermediate disk I/O).
+  result = newSeq[Matrix](pats.len)
+  for i, pat in pats: result[i] = newMatrix(pat, sm, cm)
+  for inp in inputs:
+    for rec in readFQ(inp):
+      for m in result: m.countSeq(rec.sequence)
+  for m in result: m.inputPaths = inputs
+
+proc enrich(
+    fg:       seq[string],
+    bg:       seq[string],
+    matFg:    string = "",
+    matBg:    string = "",
+    def:      int    = 8,
+    undef:    int    = 4,
+    maxUndef: int    = -1,
+    maxPat:   int    = 0,
+    locked:   bool   = true,
+    strand:   string = "single",
+    patFile:  string = "",
+    top:      int    = 0,
+    minLog2:  float  = NegInf,
+    maxPadj:  float  = 1.0,
+    noHeader: bool   = false,
+    presence: bool   = true,
+) =
+  ## Test spaced-word enrichment: foreground vs background corpus.
+  ##
+  ## Counts each canonical spaced word in foreground and background, then
+  ## applies a one-sided test (word more frequent in foreground?) and
+  ## Benjamini-Hochberg FDR correction across all words and patterns jointly.
+  ##
+  ## By default (--presence) uses presence/absence per input sequence, giving
+  ## a 2×2 contingency table suitable for Fisher's exact test.  Requires
+  ## matrices with --count-mode presence or both (the default for in-memory
+  ## builds here).  Pass --no-presence to use raw occurrence counts with a
+  ## two-proportion z-test instead (appropriate for genome vs genome comparisons).
+  ##
+  ## Note: overlapping spaced words within a sequence are not independent.
+  ## Presence mode reduces but does not eliminate this dependence.  Treat
+  ## p-values as a ranking heuristic; use padj to control FDR.
+  ##
+  ## Input modes (use one):
+  ##   FASTA build: imago enrich proms.fa --bg genome.fa
+  ##   Pre-built:   imago enrich --mat-fg fg/ --mat-bg bg/
+  ##
+  ## Examples:
+  ##   imago enrich cra_bound.fa --bg upstream.fa --top 50
+  ##   imago enrich --mat-fg fg/ --mat-bg bg/ --max-padj 0.05
+  ##   imago enrich cra.fa --bg genome.fa --def 6 --max-undef 6
+  ##   imago enrich chip.fa --bg input.fa --no-presence --top 100
+
+  let useFasta  = fg.len > 0 or bg.len > 0
+  let useMatDir = matFg.len > 0 or matBg.len > 0
+  if useFasta and useMatDir:
+    die("Cannot mix positional fg/bg files with --mat-fg/--mat-bg directories.")
+  if useFasta and fg.len == 0: die("Foreground FASTA file(s) required (positional args).")
+  if useFasta and bg.len == 0: die("--bg FASTA file(s) required.")
+  if useMatDir and matFg.len == 0: die("--mat-fg directory required.")
+  if useMatDir and matBg.len == 0: die("--mat-bg directory required.")
+  if not useFasta and not useMatDir:
+    die("Provide foreground FASTA (positional) + --bg, or --mat-fg + --mat-bg.")
+
+  let sm = resolveStrand(strand)
+  var fgMats, bgMats: seq[Matrix]
+
+  if useFasta:
+    let pats = resolvePats(def, undef, maxUndef, maxPat, locked, patFile)
+    let cm   = if presence: cmBoth else: cmOccurrences
+    tick("Building foreground matrices…")
+    fgMats = buildEnrichMatrices(fg, pats, sm, cm)
+    clearTick()
+    tick("Building background matrices…")
+    bgMats = buildEnrichMatrices(bg, pats, sm, cm)
+    clearTick()
+    logInfo(&"{pats.len} pattern(s)  strand={strand}  def={def}" &
+            &"  fg={fgMats[0].nRecords} seqs  bg={bgMats[0].nRecords} seqs")
+  else:
+    var fgPaths: seq[string]
+    for f in walkFiles(matFg / "*.imago"): fgPaths.add(f)
+    if fgPaths.len == 0: die("No .imago matrices in " & matFg)
+    for p in fgPaths: fgMats.add(loadMatrix(p))
+    for mfg in fgMats:
+      let bpath = matBg / mfg.pat.patString & ".imago"
+      if not fileExists(bpath):
+        die("Background matrix not found for pattern " & mfg.pat.patString &
+            " in " & matBg)
+      bgMats.add(loadMatrix(bpath))
+    logInfo(&"{fgMats.len} pattern pair(s) loaded  fg={fgMats[0].nRecords} seqs  bg={bgMats[0].nRecords} seqs")
+
+  # Decide which counts to use for the test.
+  let hasFgPres = fgMats.len > 0 and fgMats[0].supportRows.len > 0
+  let hasBgPres = bgMats.len > 0 and bgMats[0].supportRows.len > 0
+  let usePresence = presence and hasFgPres and hasBgPres
+  if presence and not hasFgPres:
+    logWarn("Foreground matrices have no presence data; rebuild with --count-mode presence or both.")
+    logWarn("Falling back to occurrence counts + two-proportion z-test.")
+  elif presence and not hasBgPres:
+    logWarn("Background matrices have no presence data; rebuild with --count-mode presence or both.")
+    logWarn("Falling back to occurrence counts + two-proportion z-test.")
+
+  # Collect enrichment rows from all patterns.
+  var rows: seq[EnrichRow]
+  for pi in 0 ..< fgMats.len:
+    let mfg   = fgMats[pi]
+    let mbg   = bgMats[pi]
+    let fgTot = int64(if usePresence: mfg.nRecords else: mfg.validWindows)
+    let bgTot = int64(if usePresence: mbg.nRecords else: mbg.validWindows)
+    if fgTot <= 0 or bgTot <= 0: continue
+
+    for r in 0 ..< mfg.dim:
+      for c in 0 ..< mfg.rows[r].len:
+        let fgCnt = int64(
+          if usePresence: mfg.supportRows[r][c]
+          else:           mfg.rows[r][c])
+        if fgCnt == 0: continue   # skip words absent from the foreground
+
+        let bgCnt = int64(
+          if usePresence:
+            if r < mbg.supportRows.len and c < mbg.supportRows[r].len:
+              mbg.supportRows[r][c] else: 0'u32
+          else:
+            if c < mbg.rows[r].len: mbg.rows[r][c] else: 0'u32)
+
+        let fgFreq = float(fgCnt) / float(fgTot)
+        let bgFreq = float(bgCnt) / float(bgTot)
+        let log2e  = if bgFreq > 0.0: log2(fgFreq / bgFreq) else: Inf
+
+        let a  = fgCnt
+        let b  = fgTot - fgCnt
+        let c2 = bgCnt
+        let d  = bgTot - bgCnt
+        let pval = if usePresence: fisherOneGreater(a, b, c2, d)
+                   else:           twoProportionZGreater(a, b, c2, d)
+
+        rows.add EnrichRow(
+          pattern:    mfg.pat.patString,
+          word:       decodeWordInt(mfg.pat, cellToWord(mfg, r, c)),
+          fgCount:    fgCnt,
+          fgTotal:    fgTot,
+          bgCount:    bgCnt,
+          bgTotal:    bgTot,
+          log2Enrich: log2e,
+          pval:       pval,
+        )
+
+  if rows.len == 0:
+    logWarn("No words found in foreground; nothing to report.")
+    return
+
+  # Benjamini-Hochberg across all words from all patterns jointly.
+  let padjs = bhFDR(rows.mapIt(it.pval))
+  for i in 0 ..< rows.len: rows[i].padj = padjs[i]
+
+  # Sort: padj ascending, pval ascending, log2 enrichment descending.
+  rows.sort(proc(a, b: EnrichRow): int =
+    if a.padj != b.padj: cmp(a.padj, b.padj)
+    elif a.pval != b.pval: cmp(a.pval, b.pval)
+    else: cmp(b.log2Enrich, a.log2Enrich))
+
+  # Apply --min-log2 and --max-padj filters, then cap with --top.
+  rows = rows.filterIt(it.log2Enrich >= minLog2 and it.padj <= maxPadj)
+  if top > 0 and rows.len > top: rows.setLen(top)
+
+  # Emit TSV.
+  let testLabel = if usePresence: "fisher_exact" else: "z_test"
+  if not noHeader:
+    let m0 = fgMats[0]
+    echo "# test=" & testLabel &
+         (if usePresence: "  fg_seqs=" & $m0.nRecords & "  bg_seqs=" & $bgMats[0].nRecords
+          else: "  fg_windows=" & $m0.validWindows & "  bg_windows=" & $bgMats[0].validWindows)
+    echo "pattern\tword\tfg_count\tfg_total\tbg_count\tbg_total\tlog2_enrichment\tpval\tpadj"
+  for row in rows:
+    let log2s =
+      if row.log2Enrich == Inf:     "Inf"
+      elif row.log2Enrich == NegInf: "-Inf"
+      elif isNaN(row.log2Enrich):   "NaN"
+      else:                         &"{row.log2Enrich:.4f}"
+    echo &"{row.pattern}\t{row.word}\t{row.fgCount}\t{row.fgTotal}\t" &
+         &"{row.bgCount}\t{row.bgTotal}\t{log2s}\t{row.pval:.4e}\t{row.padj:.4e}"
+  logInfo(&"{rows.len} words emitted  test={testLabel}")
+
+# ══════════════════════════════════════════════════════════════════════
 # Entry point
 # ══════════════════════════════════════════════════════════════════════
 
@@ -1394,6 +1664,7 @@ when isMainModule and not defined(imagoTest):
     [regions,  doc = "Find over-represented regions from image vectors"],
     [compare,  doc = "Log-ratio comparison of two matrix sets"],
     [words,    doc = "Decode matrix cells → ranked word table (TSV)"],
+    [enrich,   doc = "Test spaced-word enrichment: fg vs bg corpus (Fisher/z-test + BH FDR)"],
     [hist,     doc = "Histogram of image-vector values"],
     [poisson,  doc = "Theoretical Poisson word-count distribution"],
   )
