@@ -12,7 +12,7 @@
 ## Build:   nim c -d:release -o:imago imago.nim
 ## Install: nimble install cligen readfx
 
-import std/[strutils, strformat, math, streams, sequtils, sets, os, terminal, times, random, algorithm]
+import std/[strutils, strformat, math, streams, sequtils, sets, tables, os, terminal, times, random, algorithm]
 import readfx
 import cligen
 import malebolgia
@@ -152,6 +152,8 @@ type
     imagoVersion: string            ## software version that built this matrix
     inputPaths:   seq[string]       ## corpus file paths
     baseCounts:   array[5, int64]   ## A(0) C(1) G(2) T(3) other(4) from corpus
+    ## v4
+    isLogRatio:   bool              ## cell values are float32 bit-patterns (from compare)
 
 func buildRcTable(halfDef: int): seq[int] =
   ## Reverse-complement index for half-words of halfDef bases.
@@ -245,7 +247,10 @@ func queryWord(m: Matrix; s: string; start: int): float32 =
   let word = encodeWord(s, start, m.pat.positions)
   if word < 0: return 0.0
   let (r, c) = m.getCell(word)
-  if c < m.rows[r].len: float32(m.rows[r][c]) else: 0.0
+  if c < m.rows[r].len:
+    if m.isLogRatio: cast[float32](m.rows[r][c])
+    else:            float32(m.rows[r][c])
+  else: 0.0
 
 func queryMetric(m: Matrix; s: string; start: int; metric: Metric): float32 =
   ## Query a word score using the specified metric.
@@ -272,7 +277,8 @@ func queryMetric(m: Matrix; s: string; start: int; metric: Metric): float32 =
 const MAGIC_V1 = "IMAGO\x01\x00\x00"   # v1: occurrence counts only
 const MAGIC_V2 = "IMAGO\x02\x00\x00"   # v2: adds prevalence/nRecords
 const MAGIC_V3 = "IMAGO\x03\x00\x00"   # v3: adds provenance (version, paths, composition)
-const MAGIC    = MAGIC_V3
+const MAGIC_V4 = "IMAGO\x04\x00\x00"   # v4: adds isLogRatio flag (cells are float32 bit-patterns)
+const MAGIC    = MAGIC_V4
 
 proc saveMatrix(m: Matrix; path: string) =
   let f = newFileStream(path, fmWrite)
@@ -307,6 +313,8 @@ proc saveMatrix(m: Matrix; path: string) =
     f.write(uint16 p.len)
     if p.len > 0: f.writeData(p[0].unsafeAddr, p.len)
   for bc in m.baseCounts: f.write(bc)
+  # v4 extension: isLogRatio flag
+  f.write(uint8(if m.isLogRatio: 1 else: 0))
 
 proc loadMatrix(path: string): Matrix =
   let f = newFileStream(path, fmRead)
@@ -315,7 +323,8 @@ proc loadMatrix(path: string): Matrix =
   var magic = newString(MAGIC_V1.len)
   if f.readData(addr magic[0], MAGIC_V1.len) != MAGIC_V1.len:
     raise newException(IOError, "Not an imago matrix file: " & path)
-  let isV3 = magic == MAGIC_V3
+  let isV4 = magic == MAGIC_V4
+  let isV3 = isV4 or magic == MAGIC_V3
   let isV2 = isV3 or magic == MAGIC_V2
   if not isV2 and magic != MAGIC_V1:
     raise newException(IOError, "Not an imago matrix file: " & path)
@@ -360,6 +369,8 @@ proc loadMatrix(path: string): Matrix =
       if plen > 0: discard f.readData(p[0].addr, plen)
       result.inputPaths.add(p)
     for i in 0 ..< 5: result.baseCounts[i] = f.readInt64()
+  if isV4:
+    result.isLogRatio = f.readUint8() != 0
 
 # ══════════════════════════════════════════════════════════════════════
 # Image vector I/O
@@ -497,7 +508,10 @@ proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool;
     let plen = m.pat.patLen
     if s.len < plen: continue
     let half = plen div 2
-    let hasSupport = minPrev > 0.0 and m.supportRows.len > 0 and m.nRecords > 0
+    # Log-ratio matrices: cells are float32 bit-patterns; skip normalization
+    # and prevalence gating (no support data in a compare output).
+    let hasSupport = not m.isLogRatio and
+                     minPrev > 0.0 and m.supportRows.len > 0 and m.nRecords > 0
     for start in 0 .. s.len - plen:
       # Min-prevalence gate: skip word if it is too rare in the corpus.
       if hasSupport:
@@ -507,14 +521,18 @@ proc scoreSeq(s: string; matrices: seq[Matrix]; normalize: bool;
           if c < m.supportRows[r].len:
             let prev = float32(m.supportRows[r][c]) / float32(m.nRecords)
             if prev < minPrev: continue
-      let raw = case metric
-        of mAbundance:
-          let norm = if normalize and m.validWindows > 0:
-                       float32(m.validWindows) else: 1.0'f32
-          m.queryWord(s, start) / norm
-        else:
-          queryMetric(m, s, start, metric)
-      let val = if logScale: log2(1.0'f32 + 1_000_000.0'f32 * raw)
+      let raw = if m.isLogRatio:
+                  m.queryWord(s, start)   # already a float32 log-ratio value
+                else:
+                  case metric
+                  of mAbundance:
+                    let norm = if normalize and m.validWindows > 0:
+                                 float32(m.validWindows) else: 1.0'f32
+                    m.queryWord(s, start) / norm
+                  else:
+                    queryMetric(m, s, start, metric)
+      let val = if logScale and not m.isLogRatio:
+                  log2(1.0'f32 + 1_000_000.0'f32 * raw)
                 else: raw
       result[start + half] += val
   let nPat = float32(matrices.len)
@@ -914,6 +932,7 @@ proc info(files: seq[string]) =
       echo &"  records      : {m.nRecords}"
       echo &"  count mode   : {m.countMode}"
       echo &"  prevalence   : " & (if m.supportRows.len > 0: "yes" else: "no")
+      if m.isLogRatio: echo  "  log-ratio    : yes (cells are float32 log-ratio values)"
       echo &"  matrix dim   : {m.dim} × {m.dim}  (4^{m.pat.def div 2})"
       echo &"  row storage  : " &
         (if m.strand == Single: "square (single-strand)"
@@ -1104,7 +1123,9 @@ proc compare(
     let normA = if mA.validWindows > 0: float(mA.validWindows) else: 1.0
     let normB = if mB.validWindows > 0: float(mB.validWindows) else: 1.0
 
-    # Build a float32 log-ratio matrix stored as the 'A' matrix rows
+    # Build a float32 log-ratio matrix; store bit-patterns in the uint32 slots.
+    # The isLogRatio flag in the saved file tells all readers to interpret cells
+    # as cast[float32](raw) rather than as plain counts.
     for r in 0 ..< mA.dim:
       for c in 0 ..< mA.rows[r].len:
         var fa = float(mA.rows[r][c]) / normA
@@ -1112,11 +1133,12 @@ proc compare(
         # Pseudocount smoothing: add pseudo * max(fa,fb) to each, with
         # a fixed floor of `pseudo` so that ln(fa/fb)=0 when both are
         # absent rather than producing ±inf.
-        let ps   = pseudo * max(fa, fb)
+        let ps    = pseudo * max(fa, fb)
         let floor = if ps > 0.0: ps else: pseudo
         fa += floor
         fb += floor
         mA.rows[r][c] = cast[uint32](float32(ln(fa / fb)))
+    mA.isLogRatio = true
 
     let outPath = outDir / name & ".imago"
     mA.saveMatrix(outPath)
@@ -1274,15 +1296,18 @@ type WordRow = object
   freq:       float64  ## count / validWindows  (NaN for log-ratio matrices)
   prevalence: float64  ## supportRows / nRecords (NaN if unavailable)
   score:      float64  ## sort key: freq for raw, log-ratio value for compare output
+  wordInt:    int      ## canonical word integer (used internally for positions scan)
+  matIdx:     int      ## index into loaded matrices (used internally for positions scan)
 
 proc collectWords(m: Matrix; logRatio: bool; minScore: float;
-                  minPrev: float; expandRc: bool): seq[WordRow] =
+                  minPrev: float; expandRc: bool; matIdx: int = 0): seq[WordRow] =
+  let isLR       = m.isLogRatio or logRatio   # flag takes precedence; flag is for v4+
   let norm       = if m.validWindows > 0: float(m.validWindows) else: 1.0
   let hasSupport = m.supportRows.len > 0 and m.nRecords > 0
   for r in 0 ..< m.dim:
     for c in 0 ..< m.rows[r].len:
       let raw = m.rows[r][c]
-      let score = if logRatio:
+      let score = if isLR:
                     float(cast[float32](raw))
                   else:
                     float(raw) / norm
@@ -1300,19 +1325,22 @@ proc collectWords(m: Matrix; logRatio: bool; minScore: float;
         word:       wordStr,
         rcWord:     rcStr,
         count:      raw,
-        freq:       if logRatio: NaN else: float(raw) / norm,
+        freq:       if isLR: NaN else: float(raw) / norm,
         prevalence: if hasSupport: prev else: NaN,
         score:      score,
+        wordInt:    word,
+        matIdx:     matIdx,
       )
 
 proc words(
     files:     seq[string],
-    top:       int   = 0,
-    minScore:  float = 0.0,
-    minPrev:   float = 0.0,
-    logRatio:  bool  = false,
-    expandRc:  bool  = false,
-    noHeader:  bool  = false,
+    top:       int    = 0,
+    minScore:  float  = 0.0,
+    minPrev:   float  = 0.0,
+    logRatio:  bool   = false,
+    expandRc:  bool   = false,
+    noHeader:  bool   = false,
+    positions: seq[string] = @[],
 ) =
   ## Decode matrix cells to DNA words and emit a ranked TSV table.
   ##
@@ -1328,11 +1356,19 @@ proc words(
   ## Files can be individual .imago paths or directories; directories are
   ## expanded to all *.imago files within them.
   ##
+  ## --positions rescans the given FASTA/FASTQ file(s) and emits a BED6
+  ## file (stdout) with one line per occurrence of each selected word.
+  ## BED columns: chrom, start (0-based), end, word, score, strand.
+  ## Strand is '.' for single-strand matrices; '+'/'-' for double-strand,
+  ## where '+' means the word matched in its canonical orientation.
+  ## Combine with --top to report only the highest-scoring words.
+  ##
   ## Examples:
   ##   imago words matrices/
   ##   imago words matrices/ --top 20 --min-score 0.001
   ##   imago words logratio/ --log-ratio --top 50 --min-score 1.0
   ##   imago words mat.imago --expand-rc --min-prev 0.1
+  ##   imago words matrices/ --top 50 --positions genome.fa
 
   if files.len == 0: die("Pass .imago paths or directories as arguments.")
 
@@ -1347,37 +1383,75 @@ proc words(
       logWarn(&"not found: {f}")
   if paths.len == 0: die("No .imago files found.")
 
-  # Collect and sort all word rows.
+  # Load matrices, tracking index for positions scan.
+  var matrices: seq[Matrix]
   var rows: seq[WordRow]
   for path in paths:
     let m = loadMatrix(path)
-    rows.add collectWords(m, logRatio, minScore, minPrev, expandRc)
+    rows.add collectWords(m, logRatio, minScore, minPrev, expandRc, matrices.len)
+    matrices.add(m)
 
   rows.sort(proc(a, b: WordRow): int =
     cmp(b.score, a.score))   # descending
 
   if top > 0 and rows.len > top: rows.setLen(top)
 
-  # Emit TSV.
-  let hasRc   = expandRc
-  let hasFreq = not logRatio
-  let hasPrev = rows.anyIt(not isNaN(it.prevalence))
-  if not noHeader:
-    var hdr = "pattern\tword"
-    if hasRc:   hdr &= "\trc_word"
-    if logRatio: hdr &= "\tlog_ratio"
-    else:        hdr &= "\tcount\tfreq"
-    if hasPrev: hdr &= "\tprevalence"
-    echo hdr
-  for row in rows:
-    var line = &"{row.pattern}\t{row.word}"
-    if hasRc:    line &= &"\t{row.rcWord}"
-    if logRatio: line &= &"\t{row.score:.6g}"
-    else:        line &= &"\t{row.count}\t{row.freq:.8g}"
-    if hasPrev:
-      if isNaN(row.prevalence): line &= "\t."
-      else:                     line &= &"\t{row.prevalence:.6g}"
-    echo line
+  if positions.len > 0:
+    # ── BED output: rescan sequences, emit one line per occurrence ──
+    # Build per-matrix set of selected canonical word integers.
+    var wordSets = newSeq[HashSet[int]](matrices.len)
+    for i in 0 ..< matrices.len: wordSets[i] = initHashSet[int]()
+    # Build score lookup: (matIdx, wordInt) → score
+    var scoreLookup = initTable[(int, int), float64]()
+    for row in rows:
+      wordSets[row.matIdx].incl(row.wordInt)
+      scoreLookup[(row.matIdx, row.wordInt)] = row.score
+
+    if not noHeader:
+      echo "# chrom\tstart\tend\tword\tscore\tstrand"
+    for sf in positions:
+      for rec in readFQ(sf):
+        let seqName = rec.name.splitWhitespace()[0]
+        let s = rec.sequence
+        for mi, m in matrices:
+          if wordSets[mi].len == 0: continue
+          let plen = m.pat.patLen
+          if s.len < plen: continue
+          for start in 0 .. s.len - plen:
+            let rawWord = encodeWord(s, start, m.pat.positions)
+            if rawWord < 0: continue
+            let (r, c) = m.getCell(rawWord)
+            let canonical = cellToWord(m, r, c)
+            if canonical notin wordSets[mi]: continue
+            let sc = scoreLookup.getOrDefault((mi, canonical), 0.0)
+            let strandChar =
+              if m.strand == Single: '.'
+              elif rawWord == canonical: '+'
+              else: '-'
+            echo &"{seqName}\t{start}\t{start + plen}\t" &
+                 &"{decodeWordInt(m.pat, canonical)}\t{sc:.6g}\t{strandChar}"
+  else:
+    # ── Default TSV output ──
+    # isLR: any loaded matrix has the flag set, or --log-ratio was passed manually
+    let isLR    = logRatio or matrices.anyIt(it.isLogRatio)
+    let hasRc   = expandRc
+    let hasPrev = rows.anyIt(not isNaN(it.prevalence))
+    if not noHeader:
+      var hdr = "pattern\tword"
+      if hasRc: hdr &= "\trc_word"
+      if isLR:  hdr &= "\tlog_ratio"
+      else:     hdr &= "\tcount\tfreq"
+      if hasPrev: hdr &= "\tprevalence"
+      echo hdr
+    for row in rows:
+      var line = &"{row.pattern}\t{row.word}"
+      if hasRc: line &= &"\t{row.rcWord}"
+      if isLR:  line &= &"\t{row.score:.6g}"
+      else:     line &= &"\t{row.count}\t{row.freq:.8g}"
+      if hasPrev:
+        if isNaN(row.prevalence): line &= "\t."
+        else:                     line &= &"\t{row.prevalence:.6g}"
+      echo line
 
 # ══════════════════════════════════════════════════════════════════════
 # Enrichment statistics helpers
@@ -1650,6 +1724,191 @@ proc enrich(
   logInfo(&"{rows.len} words emitted  test={testLabel}")
 
 # ══════════════════════════════════════════════════════════════════════
+# Subcommand: match  (rank spaced words against an IUPAC motif)
+# ══════════════════════════════════════════════════════════════════════
+
+func iupacMask(c: char): int =
+  ## Return a 4-bit bitmask (A=1, C=2, G=4, T=8) for an IUPAC base code.
+  ## Returns 0 for unrecognised characters (treated as wildcard below).
+  case c.toUpperAscii
+  of 'A': 0b0001
+  of 'C': 0b0010
+  of 'G': 0b0100
+  of 'T', 'U': 0b1000
+  of 'R': 0b0101  # A|G
+  of 'Y': 0b1010  # C|T
+  of 'S': 0b0110  # C|G
+  of 'W': 0b1001  # A|T
+  of 'K': 0b1100  # G|T
+  of 'M': 0b0011  # A|C
+  of 'B': 0b1110  # C|G|T
+  of 'D': 0b1101  # A|G|T
+  of 'H': 0b1011  # A|C|T
+  of 'V': 0b0111  # A|C|G
+  of 'N', '-', '.', '?': 0b1111
+  else: 0b1111    # treat unknown as wildcard
+
+func rcIupacMask(mask: int): int =
+  ## Reverse-complement of an IUPAC bitmask (swap A↔T, C↔G).
+  let a = (mask shr 0) and 1
+  let c = (mask shr 1) and 1
+  let g = (mask shr 2) and 1
+  let t = (mask shr 3) and 1
+  (t shl 0) or (g shl 1) or (c shl 2) or (a shl 3)  # T→A C→G G→C A→T
+
+func baseBit(b: int): int =
+  ## Convert a 2-bit base encoding (A=0,C=1,G=2,T=3) to its IUPAC bitmask bit.
+  1 shl b
+
+func wordCompatibility(pat: Pattern; wordInt: int; motifMasks: seq[int]): float =
+  ## Fraction of defined positions where the word's base is allowed by the IUPAC mask.
+  ## motifMasks is indexed by position in the motif string (same length as pat.positions).
+  if motifMasks.len == 0 or pat.def == 0: return 0.0
+  let n = min(pat.def, motifMasks.len)
+  var matches = 0
+  var w = wordInt
+  # Bases are stored MSB-first in pat.positions order; decode from LSB.
+  for i in countdown(n - 1, 0):
+    let b = w and 3
+    if (baseBit(b) and motifMasks[i]) != 0: inc matches
+    w = w shr 2
+  float(matches) / float(n)
+
+proc parseMotifMasks(motif: string; pat: Pattern): seq[int] =
+  ## Extract IUPAC masks for each defined position of pat from the motif string.
+  ## Gaps ('-') in the motif are skipped — only defined positions are matched.
+  ## If the motif is shorter than pat.def defined positions, remaining positions
+  ## are treated as N (wildcard).
+  var defined: seq[char]
+  for c in motif:
+    if c != '-': defined.add(c)
+  result = newSeq[int](pat.def)
+  for i in 0 ..< pat.def:
+    result[i] = if i < defined.len: iupacMask(defined[i]) else: 0b1111
+
+proc rcMotifMasks(masks: seq[int]): seq[int] =
+  ## Reverse-complement of a mask sequence.
+  result = newSeq[int](masks.len)
+  for i, m in masks:
+    result[masks.len - 1 - i] = rcIupacMask(m)
+
+proc matchMotif(
+    files:      seq[string],
+    motif:      string = "",
+    top:        int    = 0,
+    minCompat:  float  = 0.0,
+    minScore:   float  = 0.0,
+    minPrev:    float  = 0.0,
+    logRatio:   bool   = false,
+    bothOrient: bool   = true,
+    noHeader:   bool   = false,
+) =
+  ## Rank spaced words in matrix files by compatibility with an IUPAC motif.
+  ##
+  ## For each canonical spaced word, computes the fraction of defined positions
+  ## where the word's base is permitted by the corresponding IUPAC code in the
+  ## motif (compatibility = 0–1).  Gaps in the motif are skipped; only the
+  ## defined (non-gap) characters are matched against the word's defined bases
+  ## in order.  A motif shorter than the word's weight treats trailing positions
+  ## as N (wildcard).
+  ##
+  ## --both-orient (default on) also scores the reverse complement of each word
+  ## against the RC of the motif and reports the best of the two orientations.
+  ##
+  ## Output TSV columns: pattern, word, compatibility, score, [prevalence].
+  ## Rows are sorted by compatibility descending, then score descending.
+  ##
+  ## Examples:
+  ##   imago match matrices/ --motif CGGNNNNNNNNNNNCCG
+  ##   imago match matrices/ --motif TGASTCAG --top 50 --min-compat 0.8
+  ##   imago match logratio/ --log-ratio --motif ACGT
+  ##   imago match mat.imago --motif NNACGTNN --no-both-orient
+
+  if files.len == 0: die("Pass .imago paths or directories as arguments.")
+  if motif.len == 0: die("--motif IUPAC string required.")
+
+  # Expand directories.
+  var paths: seq[string]
+  for f in files:
+    if dirExists(f):
+      for p in walkFiles(f / "*.imago"): paths.add(p)
+    elif fileExists(f):
+      paths.add(f)
+    else:
+      logWarn(&"not found: {f}")
+  if paths.len == 0: die("No .imago files found.")
+
+  type MatchRow = object
+    pattern:    string
+    word:       string
+    compat:     float
+    score:      float
+    prevalence: float
+
+  var rows: seq[MatchRow]
+
+  for path in paths:
+    let m = loadMatrix(path)
+    let isLR       = m.isLogRatio or logRatio
+    let norm       = if m.validWindows > 0: float(m.validWindows) else: 1.0
+    let hasSupport = m.supportRows.len > 0 and m.nRecords > 0
+
+    # Build IUPAC masks for this pattern's defined positions.
+    let fwdMasks = parseMotifMasks(motif, m.pat)
+    let rcMasks  = rcMotifMasks(fwdMasks)
+
+    for r in 0 ..< m.dim:
+      for c in 0 ..< m.rows[r].len:
+        let raw = m.rows[r][c]
+
+        # Apply minScore filter.
+        let score = if isLR: float(cast[float32](raw)) else: float(raw) / norm
+        if score < minScore: continue
+
+        # Prevalence filter.
+        let prev = if hasSupport:
+                     float(m.supportRows[r][c]) / float(m.nRecords)
+                   else: NaN
+        if minPrev > 0.0 and hasSupport and prev < minPrev: continue
+
+        let wordInt = cellToWord(m, r, c)
+        let fwdCompat = wordCompatibility(m.pat, wordInt, fwdMasks)
+        let compat =
+          if bothOrient:
+            let rcInt = rcOfWord(m, wordInt)
+            max(fwdCompat, wordCompatibility(m.pat, rcInt, rcMasks))
+          else: fwdCompat
+
+        if compat < minCompat: continue
+
+        rows.add MatchRow(
+          pattern:    m.pat.patString,
+          word:       decodeWordInt(m.pat, wordInt),
+          compat:     compat,
+          score:      score,
+          prevalence: prev,
+        )
+
+  rows.sort(proc(a, b: MatchRow): int =
+    if a.compat != b.compat: cmp(b.compat, a.compat)
+    else: cmp(b.score, a.score))
+
+  if top > 0 and rows.len > top: rows.setLen(top)
+
+  let hasPrev = rows.anyIt(not isNaN(it.prevalence))
+  if not noHeader:
+    var hdr = "pattern\tword\tcompatibility\tscore"
+    if hasPrev: hdr &= "\tprevalence"
+    echo hdr
+  for row in rows:
+    var line = &"{row.pattern}\t{row.word}\t{row.compat:.4f}\t{row.score:.6g}"
+    if hasPrev:
+      if isNaN(row.prevalence): line &= "\t."
+      else:                     line &= &"\t{row.prevalence:.6g}"
+    echo line
+  logInfo(&"{rows.len} words emitted  motif={motif}")
+
+# ══════════════════════════════════════════════════════════════════════
 # Entry point
 # ══════════════════════════════════════════════════════════════════════
 
@@ -1665,6 +1924,8 @@ when isMainModule and not defined(imagoTest):
     [compare,  doc = "Log-ratio comparison of two matrix sets"],
     [words,    doc = "Decode matrix cells → ranked word table (TSV)"],
     [enrich,   doc = "Test spaced-word enrichment: fg vs bg corpus (Fisher/z-test + BH FDR)"],
+    [matchMotif, cmdName = "match",
+                 doc = "Rank spaced words by compatibility with an IUPAC motif"],
     [hist,     doc = "Histogram of image-vector values"],
     [poisson,  doc = "Theoretical Poisson word-count distribution"],
   )
