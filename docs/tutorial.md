@@ -22,7 +22,7 @@ nim c -d:release -o:imago imago.nim
 Expected output:
 
 ```
-imago — spaced-word image vectors for DNA sequences v1.0.0
+imago — spaced-word image vectors for DNA sequences v0.3.0
 Usage:
   imago {SUBCMD}  [sub-command options & parameters]
 where {SUBCMD} is one of:
@@ -32,8 +32,13 @@ where {SUBCMD} is one of:
   score    Score sequences → image vectors using saved matrices
   run      Combined count + score pipeline (in-memory matrices)
   info     Show metadata of .imago matrix files
+  estimate Estimate memory requirements before building
   regions  Find over-represented regions from image vectors
   compare  Log-ratio comparison of two matrix sets
+  words    Decode matrix cells → ranked word table (TSV)
+  enrich   Test spaced-word enrichment: fg vs bg corpus (Fisher/z-test + BH FDR)
+  sweep    Sweep (def,undef) parameter space; joint BH FDR across all combinations
+  match    Rank spaced words by compatibility with an IUPAC motif
   hist     Histogram of image-vector values
   poisson  Theoretical Poisson word-count distribution
 ```
@@ -383,9 +388,140 @@ Negative values → positions that look more like unique sequence.
 
 ---
 
+---
+
+## Step 12 — Decode top words from a matrix
+
+The `imago words` subcommand reads a matrix directory and prints the most frequent canonical spaced words as a ranked TSV — useful for understanding what your corpus model has learned before you run any enrichment test.
+
+```bash
+imago words matrices/ --top 10
+```
+
+```
+pattern         word          count    freq          prevalence
+OOO------OOO    ACG---ACG     14823    8.72e-05      .
+OO-O----O-OO    AT----ATAT    11042    6.50e-05      .
+...
+```
+
+The `prevalence` column is `.` here because the matrices were built without `--count-mode both`. Rebuild with that flag and prevalence is filled in automatically. Add `--log-ratio` to decode a log-ratio matrix from `imago compare` — scores are then in log₂ units rather than frequencies.
+
+To export the genomic coordinates of every occurrence of the top 20 words as a BED file:
+
+```bash
+imago words matrices/ --top 20 --positions test.fa > top_words.bed
+```
+
+```
+NC_003076_region1   342   354   ACG---ACG   8.72e-05   .
+NC_003076_region1   891   903   ACG---ACG   8.72e-05   .
+...
+```
+
+The BED file is ready for `bedtools intersect`, IGV, or any downstream genomics tool.
+
+---
+
+## Step 13 — Test enrichment: foreground vs background
+
+`imago enrich` answers: *which spaced words are significantly more common in a foreground set of sequences than in a background?*
+
+For this walkthrough, imagine `bound.fa` contains ChIP-seq peaks and `upstream.fa` contains unbound upstream regions. imago builds matrices in-memory, runs a one-sided Fisher's exact test per word (presence/absence mode: each sequence contributes at most one observation), and applies Benjamini-Hochberg FDR jointly across all words and all patterns.
+
+```bash
+imago enrich bound.fa \
+  --bg upstream.fa \
+  --def 6 --undef 6 \
+  --max-padj 0.05 \
+  --top 20
+```
+
+```
+# test=fisher_exact  fg_seqs=250  bg_seqs=1000
+pattern         word        fg_count  fg_total  bg_count  bg_total  log2_enrichment  pval      padj
+OO---OO---OO    CGCG          218       250        312      1000      1.84            1.2e-14   3.8e-11
+OOO------OOO    CGCCGC        197       250        297      1000      1.70            4.1e-12   6.5e-09
+...
+```
+
+Each row is one canonical spaced word. `fg_count` is the number of foreground sequences containing the word at least once; `padj` is the BH-adjusted p-value. Words at the top are the most statistically overrepresented in the bound set.
+
+If you have pre-built matrices already (e.g., from a previous `imago build` run), skip the FASTA rebuild:
+
+```bash
+imago enrich --mat-fg fg_matrices/ --mat-bg bg_matrices/ --max-padj 0.05
+```
+
+---
+
+## Step 14 — Sweep the parameter space
+
+A single `(def, undef)` choice may miss signal that is clearer at a different pattern size. `imago sweep` runs every combination you specify and applies **one joint BH correction** across all results, so adjusted p-values are comparable across the grid:
+
+```bash
+imago sweep bound.fa \
+  --bg upstream.fa \
+  --defs 6 8 \
+  --max-undef 8 \
+  --max-padj 0.05 \
+  --dedup \
+  --top 30
+```
+
+```
+def  undef  pattern         word        fg_count  fg_total  bg_count  bg_total  log2_enrichment  pval      padj
+6    4      OO--OO--OO--    CGCG          218       250        295      1000      1.90            3.1e-15   9.8e-12
+6    6      OO---OO---OO    CGCG          218       250        312      1000      1.84            1.2e-14   2.5e-11
+8    6      OO----OO----OO  CGCACGTG      143       250        110      1000      2.70            2.4e-13   3.4e-10
+...
+```
+
+`--dedup` keeps only the best row for each `(def, word)` pair, collapsing redundant gap arrangements. The `def` and `undef` columns tell you which parameter setting was most informative for each word. Here, `CGCG` is robustly enriched across multiple `(def, undef)` settings — a sign of genuine signal rather than a pattern-specific artefact.
+
+> **Workflow tip:** run sweep first as a broad screen, then focus `imago enrich` on the winning `(def, undef)` for a full ranked output, and finally use `imago match` to relate the top words to known biology.
+
+---
+
+## Step 15 — Match words to a known IUPAC motif
+
+Once you have candidate enriched words — from `imago enrich`, `imago sweep`, or `imago words` — `imago match` scores each word against an IUPAC consensus. This is a quick sanity check: do the top enriched words actually look like the motif you expect?
+
+```bash
+imago match matrices/ \
+  --motif CGGNNNNNNNNNNNCCG \
+  --top 20
+```
+
+```
+pattern         word              compatibility  score
+OOO------OOO    CGG---CCG         1.000          8.72e-05
+OO-O----O-OO    CGG--CCG-         0.833          6.50e-05
+OO--O--O--OO    CGG-C-CG--        0.833          5.11e-05
+...
+```
+
+**Compatibility** is the fraction of defined positions whose base is permitted by the corresponding IUPAC code. A value of `1.0` means every defined base is consistent with the motif; `0.5` means half are. Both orientations of each word are tested and the higher compatibility is reported.
+
+You can combine this with the enrichment pipeline: pipe the top words from `imago enrich` directly into `imago match` to filter the enriched list to motif-compatible hits only:
+
+```bash
+imago enrich bound.fa --bg upstream.fa --top 100 --no-header \
+  | awk '{print $2}' \
+  | sort -u > top_words.txt
+
+imago match matrices/ --motif CGGNNNNNNNNNNNCCG --no-header \
+  | awk 'NR==FNR{w[$1]=1; next} $2 in w' top_words.txt - \
+  | sort -k3,3rn | head -20
+```
+
+This prints words that are both statistically enriched (top 100 by padj) and structurally compatible with the IUPAC motif (sorted by compatibility descending).
+
+---
+
 ## Next steps
 
 - Run `imago <subcommand> --help` for the full option list of any command.
-- See the [Concepts](../concepts/) page for the mathematics behind the method, including the abundance / prevalence / multiplicity framework.
+- See the [Concepts](../concepts/) page for the mathematics behind the method, including the abundance / prevalence / multiplicity framework and parameter sweep guidance.
 - See the [Usage](../usage/) page for a complete reference of every option.
 - For large genomes, compile with a larger thread pool: `nim c -d:release -d:ThreadPoolSize=24 -o:imago imago.nim`.
