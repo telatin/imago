@@ -222,6 +222,45 @@ score(w) = log( freq_A(w) / freq_B(w) )
 
 Positive values indicate words enriched in corpus A; negative values indicate words enriched in B. Scoring a query sequence with a log-ratio matrix directly highlights positions that look like corpus A rather than corpus B — a natural way to find lineage-specific repeats or regulatory signatures.
 
+### Enrichment testing: foreground vs background
+
+`imago enrich` answers the question: **which spaced words are more common in a foreground set of sequences than in a background?** This is the statistical complement to the positional profile — instead of asking where a word appears, it asks whether the word is overrepresented at all.
+
+For each canonical word across all patterns, `imago enrich` builds a 2×2 contingency table:
+
+|  | Word present | Word absent |
+|--|---:|---:|
+| **Foreground** | a | b |
+| **Background** | c | d |
+
+A one-sided Fisher's exact test gives P(X ≥ a | row/column totals), and Benjamini-Hochberg correction is applied jointly across all words from all patterns. The output is a TSV ranked by adjusted p-value with columns for log₂ enrichment, raw p-value, and adjusted p-value.
+
+The default **presence mode** treats each input sequence as a binary observation (word seen/not seen), making the observations approximately independent across sequences. A two-proportion z-test is available for genome-scale comparisons where occurrence counts are more natural than per-sequence presence.
+
+> **Caveat:** Overlapping spaced-word occurrences within a single sequence are not independent. Presence mode substantially reduces this dependence (each sequence contributes at most one observation per word), but does not eliminate it entirely. P-values should be treated as a ranking heuristic; use the BH-adjusted `padj` for FDR control.
+
+### Motif compatibility scoring
+
+`imago match` connects discovered spaced words back to known biology by scoring each word against an IUPAC consensus motif. The **compatibility** of a word is the fraction of its defined positions whose base is permitted by the corresponding IUPAC code in the motif:
+
+```
+compatibility = (positions matching IUPAC) / (total defined positions)
+```
+
+A compatibility of 1.0 means every defined base is consistent with the motif; 0.5 means half are. This provides a continuous measure of motif similarity that does not require a full position weight matrix.
+
+By default both orientations are scored (the word forward vs the motif, and the word's RC vs the motif's RC), and the higher compatibility is reported. This correctly handles reverse-complement symmetry.
+
+### Occurrence coordinates
+
+`imago words --positions` rescans one or more FASTA files and exports the genomic coordinates of every occurrence of each selected word as a **BED6** file. This enables direct intersection with peak calls, promoter annotations, or conservation tracks using standard tools such as bedtools.
+
+```
+chrom   start   end   word   score   strand
+```
+
+Strand is `.` for single-strand matrices; `+` for the canonical orientation and `-` for the reverse complement in double-strand mode.
+
 ### Visualisation
 
 bedGraph output from `imago score --out-fmt bedgraph` can be loaded directly into [IGV](https://igv.org) or converted to bigWig with UCSC tools. TSV output connects naturally to Python (pandas, matplotlib), R (ggplot2), and any other statistical computing environment.

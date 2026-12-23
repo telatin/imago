@@ -9,7 +9,7 @@ title: Usage
 
 ```bash
 # Prerequisites: Nim ≥ 2.0, Nimble
-nimble install cligen readfx malebolgia
+nimble install "cligen >= 1.12.0" readfx malebolgia
 
 # Release build (recommended)
 nim c -d:release -o:imago imago.nim
@@ -245,9 +245,16 @@ matrices/OOO------OOO.imago
   prevalence   : no
   matrix dim   : 64 × 64  (4^3)
   row storage  : square (single-strand)
+  imago ver    : 0.2.0
 ```
 
 When built with `--count-mode both`, the output also shows `prevalence: yes` and `records` reflects the number of eligible input sequences (those long enough to yield at least one counting window).
+
+Log-ratio matrices produced by `imago compare` additionally show:
+
+```
+  log-ratio    : yes (cells are float32 log-ratio values)
+```
 
 ---
 
@@ -301,18 +308,17 @@ imago compare --srcA <dir> --srcB <dir> [options]
 | `--pseudo` | `0.1` | Pseudocount fraction |
 | `--verbose` | `false` | Log each output path |
 
+Log-ratio matrices are written with a type flag (`v4` format) so that `imago score`, `imago words`, and `imago match` automatically interpret cell values as `float32` log-ratios rather than raw counts. The `--log-ratio` flag on `imago words` is still accepted for backward compatibility with matrices produced by older versions.
+
 ```bash
 # Compare repeat-rich vs unique-sequence matrices
 imago compare --srcA repeats/ --srcB unique/ --out-dir logratio/
 
-# Then score sequences with the log-ratio matrices
+# Then score sequences with the log-ratio matrices (flag detected automatically)
 imago score query.fa --matrix-dir logratio/
 
-# TFBS enrichment: compare co-regulated promoters vs genomic background
-imago build promoters.fa --def 6 --undef 4 --count-mode both -o fg/
-imago build background.fa --def 6 --undef 4 --count-mode both -o bg/
-imago compare --src-a fg/ --src-b bg/ --out-dir lr/
-imago words lr/ --log-ratio --top 50 --min-score 1.0
+# Top enriched words — no --log-ratio flag needed for v4 matrices
+imago words logratio/ --top 50 --min-score 1.0
 ```
 
 ---
@@ -330,13 +336,14 @@ imago words [options] <file-or-dir> [...]
 | `--top` | `0` | Emit only the top N words by score (0 = all) |
 | `--minScore` | `0.0` | Skip words with score below this threshold |
 | `--minPrev` | `0.0` | Skip words with prevalence below this fraction |
-| `--logRatio` | `false` | Interpret cell values as `float32` (for `compare` output) |
+| `--logRatio` | `false` | Force float32 interpretation (auto-detected for v4 matrices) |
 | `--expandRc` | `false` | Add a column with the reverse-complement partner word |
 | `--noHeader` | `false` | Suppress the TSV header line |
+| `--positions` | — | FASTA/FASTQ file(s) to rescan; switches output to BED6 |
 
 Arguments can be individual `.imago` files or directories; directories are expanded to all `*.imago` files within them. Multiple inputs are pooled and sorted together.
 
-**Output columns (raw matrix):**
+**Output columns (TSV, raw matrix):**
 
 | Column | Description |
 |---|---|
@@ -346,7 +353,22 @@ Arguments can be individual `.imago` files or directories; directories are expan
 | `freq` | `count / corpus_valid_windows` |
 | `prevalence` | `support_records / eligible_records` (when available) |
 
-For log-ratio matrices (`--log-ratio`) the `count` and `freq` columns are replaced by a single `log_ratio` column. Positive = enriched in `--src-a`; negative = enriched in `--src-b`.
+For log-ratio matrices the `count` and `freq` columns are replaced by a single `log_ratio` column. Positive = enriched in `--src-a`; negative = enriched in `--src-b`. The flag is detected automatically from the file header for matrices produced by `imago compare`; `--log-ratio` can be used as a manual override for older files.
+
+**BED6 output (`--positions`):**
+
+Pass one or more FASTA/FASTQ files via `--positions` to rescan sequences and emit a BED6 file instead of the TSV table. Each line reports one occurrence of a selected word:
+
+| Column | Content |
+|---|---|
+| chrom | Sequence name |
+| start | 0-based start position |
+| end | End position (start + pattern length) |
+| word | Canonical spaced word string |
+| score | Word frequency (or log-ratio for compare output) |
+| strand | `.` for single-strand; `+`/`-` for double-strand |
+
+Combine with `--top` to restrict rescanning to the highest-scoring words only.
 
 ```bash
 # Top 20 most frequent words from a matrix directory
@@ -355,14 +377,152 @@ imago words matrices/ --top 20
 # With prevalence filter: words present in ≥10 % of corpus records
 imago words matrices/ --top 50 --min-prev 0.1
 
-# Log-ratio table from compare output, enriched words only
-imago words logratio/ --log-ratio --top 100 --min-score 1.0
+# Log-ratio table from compare output — flag auto-detected
+imago words logratio/ --top 100 --min-score 1.0
+
+# Export occurrence coordinates as BED (top 50 words)
+imago words matrices/ --top 50 --positions genome.fa > hits.bed
+
+# BED output piped into bedtools for peak/flank validation
+imago words fg_mat/ --top 50 --positions peaks.fa \
+  | bedtools intersect -a - -b flank.bed
 
 # Show reverse-complement partner for each canonical word
 imago words matrices/OO----OO.imago --top 20 --expand-rc
 
 # Pipe into sort for custom ordering
 imago words matrices/ --no-header | sort -k4,4gr | head -20
+```
+
+---
+
+### `imago enrich`
+
+Test foreground vs background enrichment for every spaced word across all patterns. For each word, computes a one-sided p-value and applies Benjamini-Hochberg FDR correction jointly across all words and patterns.
+
+```bash
+imago enrich [options] [fg: string...] --bg <file> [...]
+```
+
+**Input modes (use one):**
+
+| Mode | Arguments | Notes |
+|---|---|---|
+| In-memory build | Positional FASTA + `--bg` | Builds matrices on the fly; no prior `build` step needed |
+| Pre-built matrices | `--mat-fg <dir>` + `--mat-bg <dir>` | Loads saved `.imago` files |
+
+| Option | Default | Description |
+|---|---|---|
+| `--bg` | — | Background FASTA/FASTQ file(s) (required for FASTA mode) |
+| `--matFg` | — | Foreground matrix directory (pre-built mode) |
+| `--matBg` | — | Background matrix directory (pre-built mode) |
+| `--def` | `8` | Defined positions |
+| `--undef` | `4` | Gap positions |
+| `--maxUndef` | `-1` | Sweep gap sizes 0..N (overrides `--undef`) |
+| `--strand` | `single` | `single` or `double` |
+| `--top` | `0` | Emit only the top N rows (0 = all) |
+| `--minLog2` | `-∞` | Minimum log₂ enrichment to report |
+| `--maxPadj` | `1.0` | Maximum adjusted p-value to report |
+| `--presence` | `true` | Use presence/absence per sequence (Fisher exact); disable for occurrence counts (z-test) |
+| `--noHeader` | `false` | Suppress header lines |
+
+**Statistical test:**
+
+With `--presence` (default), each sequence contributes a binary observation (word present/absent). The 2×2 contingency table is tested with a one-sided Fisher's exact test. With `--no-presence`, occurrence counts and total windows are used in a two-proportion z-test — appropriate for genome vs genome comparisons.
+
+> **Note:** Overlapping spaced words within a sequence are not independent. Presence mode reduces but does not eliminate this dependence. Treat p-values as a ranking heuristic; use `padj` to control FDR.
+
+**Output columns:**
+
+| Column | Description |
+|---|---|
+| `pattern` | Spaced-word pattern |
+| `word` | DNA sequence at defined positions |
+| `fg_count` | Foreground sequences (or windows) containing the word |
+| `fg_total` | Total foreground sequences (or windows) |
+| `bg_count` | Background sequences (or windows) containing the word |
+| `bg_total` | Total background sequences (or windows) |
+| `log2_enrichment` | log₂(fg_freq / bg_freq); `Inf` when bg_freq = 0 |
+| `pval` | One-sided p-value (Fisher exact or z-test) |
+| `padj` | BH-adjusted p-value |
+
+```bash
+# In-memory: build and test against a background in one step
+imago enrich bound_promoters.fa --bg genome.fa --top 50
+
+# Filter by FDR and enrichment direction
+imago enrich chip.fa --bg input.fa --max-padj 0.05 --min-log2 1.0
+
+# Sweep multiple gap sizes
+imago enrich fg.fa --bg bg.fa --def 6 --max-undef 6 --top 100
+
+# Pre-built matrices (saves rebuild time for repeated testing)
+imago build bound.fa --def 6 --undef 4 --count-mode both -o fg_mat/
+imago build genome.fa --def 6 --undef 4 --count-mode both -o bg_mat/
+imago enrich --mat-fg fg_mat/ --mat-bg bg_mat/ --max-padj 0.01
+
+# Genome-scale comparison (occurrence counts, z-test)
+imago enrich repeat_rich.fa --bg unique.fa --no-presence --top 200
+```
+
+---
+
+### `imago match`
+
+Rank all spaced words in one or more matrix files by compatibility with an IUPAC consensus motif. Useful for validating discovered words against a known binding site, or for finding which pattern and word best captures a motif of interest.
+
+```bash
+imago match [options] <file-or-dir> [...]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--motif` | — | IUPAC consensus string (required) |
+| `--top` | `0` | Emit only the top N rows (0 = all) |
+| `--minCompat` | `0.0` | Minimum compatibility score (0–1) to report |
+| `--minScore` | `0.0` | Minimum word score (frequency or log-ratio) |
+| `--minPrev` | `0.0` | Minimum prevalence (requires `--count-mode presence` or `both`) |
+| `--logRatio` | `false` | Force float32 interpretation (auto-detected for v4 matrices) |
+| `--bothOrient` | `true` | Also score RC of each word against RC of motif; report best |
+| `--noHeader` | `false` | Suppress the TSV header line |
+
+**How compatibility is scored:**
+
+The motif's non-gap characters are matched one-to-one against the word's defined bases in order. Gaps (`-`, `N`) in the motif are treated as wildcards. Compatibility is the fraction of defined positions where the word's base falls within the IUPAC set at that position (0 = no match, 1 = perfect match).
+
+Standard IUPAC codes are supported: `R` (A/G), `Y` (C/T), `S` (C/G), `W` (A/T), `K` (G/T), `M` (A/C), `B` (C/G/T), `D` (A/G/T), `H` (A/C/T), `V` (A/C/G), `N` (any).
+
+With `--both-orient` (default), the reverse complement of each word is also scored against the reverse complement of the motif, and the higher of the two compatibility values is reported. This correctly handles palindromic motifs and double-strand matrices.
+
+**Output columns:**
+
+| Column | Description |
+|---|---|
+| `pattern` | Spaced-word pattern |
+| `word` | DNA sequence at defined positions |
+| `compatibility` | Fraction of positions matching the IUPAC motif (0–1) |
+| `score` | Word frequency or log-ratio from the matrix |
+| `prevalence` | Fraction of corpus records containing the word (when available) |
+
+Rows are sorted by compatibility descending, then score descending.
+
+```bash
+# Find words matching the Cra binding site consensus
+imago match matrices/ --motif CGGNNNNNNNNNNNCCG --top 50
+
+# Strict match: only words with ≥80 % compatibility
+imago match matrices/ --motif TGASTCAG --min-compat 0.8 --top 20
+
+# Against log-ratio matrices (flag auto-detected for v4)
+imago match logratio/ --motif ACGT --top 50
+
+# Single orientation only (e.g. oriented promoter sequences)
+imago match matrices/ --motif TATAAA --no-both-orient --top 20
+
+# Combine with enrichment: validate top enrich hits against known motif
+imago enrich chip.fa --bg input.fa --top 100 \
+  | awk 'NR>2{print $2}' \
+  | grep -Ff - <(imago match matrices/ --motif CGGNNNNNCCG --no-header)
 ```
 
 ---

@@ -95,9 +95,18 @@ imago run corpus.fa --def 6 --undef 6 --out-fmt bedgraph
 # Decode a matrix to a ranked word table (for enrichment / TFBS analysis)
 imago words matrices/ --top 20
 
+# Export occurrence coordinates as BED (for peak/flank validation)
+imago words matrices/ --top 50 --positions genome.fa > hits.bed
+
 # Compare two corpora and find enriched words
 imago compare --src-a fg/ --src-b bg/ --out-dir lr/
-imago words lr/ --log-ratio --top 50 --min-score 1.0
+imago words lr/ --top 50 --min-score 1.0
+
+# Statistically test enrichment: foreground vs background (Fisher exact + BH FDR)
+imago enrich bound.fa --bg upstream.fa --top 50 --max-padj 0.05
+
+# Rank words by compatibility with a known IUPAC motif
+imago match matrices/ --motif CGGNNNNNNNNNNNCCG --top 50
 ```
 
 <div class="nav-cards">
@@ -107,7 +116,7 @@ imago words lr/ --log-ratio --top 50 --min-score 1.0
   </a>
   <a href="usage/" class="nav-card">
     <h3>Usage →</h3>
-    <p>Complete CLI reference for all subcommands and every option, including <code>--count-mode</code>, <code>--metric</code>, and <code>imago words</code> for word-level enrichment tables.</p>
+    <p>Complete CLI reference for all subcommands: <code>build</code>, <code>score</code>, <code>run</code>, <code>compare</code>, <code>words</code>, <code>enrich</code>, <code>match</code>, and more.</p>
   </a>
   <a href="tutorial/" class="nav-card">
     <h3>Tutorial →</h3>

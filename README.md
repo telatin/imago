@@ -37,6 +37,9 @@ imago run --def 6 --undef 4 corpus.fa query.fa
 | `score` | score sequences → image vectors |
 | `run` | combined count + score pipeline |
 | `compare` | log-ratio comparison of two matrix sets |
+| `words` | decode matrix cells → ranked word table |
+| `enrich` | foreground vs background enrichment test (Fisher/BH) |
+| `match` | rank spaced words by IUPAC motif compatibility |
 | `regions` | find over-represented regions |
 | `info` | show matrix file metadata |
 | `estimate` | estimate memory before building |
