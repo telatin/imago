@@ -1,5 +1,5 @@
 ## imago — spaced-word image vectors for DNA sequences
-## v0.2.0
+## v0.3.0
 ##
 ## A modern reimplementation of DNAC (Campagna, 2007).
 ## Spaced-word (gapped pattern) frequency matrices → per-sequence
@@ -30,7 +30,7 @@ func makeEncTable(): array[256, int8] =
 
 const BASE_ENC = makeEncTable()
 
-const IMAGO_VERSION = "0.2.0"
+const IMAGO_VERSION = "0.3.0"
 
 # ══════════════════════════════════════════════════════════════════════
 # Pattern
