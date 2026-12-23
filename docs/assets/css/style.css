@@ -130,6 +130,12 @@ img, svg { max-width: 100%; display: block; }
   background:         var(--red-bg);
 }
 
+.command-nav a {
+  padding: 3px 24px 3px 40px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
 .sidebar-footer {
   padding:    20px 24px 0;
   border-top: 1px solid var(--gray-200);

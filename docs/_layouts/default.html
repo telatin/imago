@@ -38,9 +38,18 @@
             Concepts
           </a>
           <a href="{{ '/usage/' | relative_url }}"
-             {% if page.url contains 'usage' %}class="active"{% endif %}>
+             {% if page.url == '/usage/' %}class="active"{% endif %}>
             Usage
           </a>
+          {% if page.url == '/usage/' or page.command %}
+            {% assign commands = site.pages | where_exp: "item", "item.command" | sort: "command" %}
+            <div class="command-nav">
+              {% for item in commands %}
+                <a href="{{ item.url | relative_url }}"
+                   {% if page.url == item.url %}class="active" aria-current="page"{% endif %}>{{ item.command }}</a>
+              {% endfor %}
+            </div>
+          {% endif %}
           <a href="{{ '/tutorial/' | relative_url }}"
              {% if page.url contains 'tutorial' %}class="active"{% endif %}>
             Tutorial
@@ -58,6 +67,9 @@
     <!-- ── Content ───────────────────────────────────── -->
     <main class="content" id="content">
       <div class="content-inner">
+        {% if page.command %}
+          <a href="{{ '/usage/' | relative_url }}">← All commands</a>
+        {% endif %}
         {{ content }}
       </div>
     </main>
