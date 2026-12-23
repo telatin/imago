@@ -105,6 +105,9 @@ imago words lr/ --top 50 --min-score 1.0
 # Statistically test enrichment: foreground vs background (Fisher exact + BH FDR)
 imago enrich bound.fa --bg upstream.fa --top 50 --max-padj 0.05
 
+# Sweep (def, undef) parameter grid with joint BH FDR (find best pattern size)
+imago sweep bound.fa --bg upstream.fa --defs 6 8 --max-undef 8 --dedup --top 100
+
 # Rank words by compatibility with a known IUPAC motif
 imago match matrices/ --motif CGGNNNNNNNNNNNCCG --top 50
 ```

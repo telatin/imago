@@ -261,6 +261,38 @@ chrom   start   end   word   score   strand
 
 Strand is `.` for single-strand matrices; `+` for the canonical orientation and `-` for the reverse complement in double-strand mode.
 
+### Parameter sweep and (def, undef) guidance
+
+The `imago sweep` subcommand automates the question: *which pattern size works best for my data?*
+
+**Why (def, undef) matters:**
+
+| Setting | Sensitivity | Specificity | Words in matrix |
+|---|---|---|---|
+| Small def (4–6), small undef (2–4) | High (short patterns) | Low | 4^(def/2) × 4^(def/2) small |
+| Large def (8–10), large undef (4–8) | Low (long patterns) | High | 4^(def) = many |
+| Large undef relative to def | Tolerates more substitutions | May over-match | Varies |
+
+Practical guidance:
+
+- **Regulatory motifs (6–10 bp):** `def=6` or `def=8` with `undef=4–6`. Short patterns capture the core; gaps absorb spacers.
+- **Long inverted repeats / CTCF-like:** `def=8` with `undef=8–12`.
+- **Transposable elements:** `def=6`, `undef=6` works as a first pass; increase `def` to refine.
+
+`imago sweep` runs all parameter combinations, collects every enriched word, then applies a single joint Benjamini-Hochberg correction. Pooling the corrections is critical: running `imago enrich` separately for each setting and combining results would inflate the false-discovery rate.
+
+The `--dedup` flag collapses results by `(def, word)` key — the same six defined bases detected with two different gap arrangements counts as one hit. This is usually the right choice for a final report; leave it off to inspect which gap arrangements are most significant.
+
+**Decision flow:**
+
+```
+1.  Run:  imago sweep fg.fa --bg bg.fa --defs 6 8 --max-undef 8
+2.  Look at the top hits: which (def, undef) dominates?
+3.  Narrow:  imago enrich fg.fa --bg bg.fa --def <best_d> --undef <best_u>
+4.  Validate:  imago match <matrices/> --motif <IUPAC>
+5.  Coordinates:  imago words <matrices/> --positions genome.fa > hits.bed
+```
+
 ### Visualisation
 
 bedGraph output from `imago score --out-fmt bedgraph` can be loaded directly into [IGV](https://igv.org) or converted to bigWig with UCSC tools. TSV output connects naturally to Python (pandas, matplotlib), R (ggplot2), and any other statistical computing environment.

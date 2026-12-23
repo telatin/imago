@@ -39,6 +39,7 @@ imago run --def 6 --undef 4 corpus.fa query.fa
 | `compare` | log-ratio comparison of two matrix sets |
 | `words` | decode matrix cells → ranked word table |
 | `enrich` | foreground vs background enrichment test (Fisher/BH) |
+| `sweep` | parameter sweep over (def, undef) with joint BH FDR |
 | `match` | rank spaced words by IUPAC motif compatibility |
 | `regions` | find over-represented regions |
 | `info` | show matrix file metadata |

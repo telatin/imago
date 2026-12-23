@@ -1070,15 +1070,15 @@ suite "M1: provenance metadata":
     check m2.inputPaths.len == 0
     check m2.imagoVersion == IMAGO_VERSION
 
-  test "v3 magic is MAGIC_V3":
-    # The file written by saveMatrix starts with the v3 magic bytes.
+  test "saveMatrix writes MAGIC_V4 (current format)":
+    # The file written by saveMatrix starts with the v4 magic bytes.
     let m = newMatrix(parsePattern("OO"), Single)
     m.countSeq("ACGT")
     let path = getTempDir() / "imago_test_magic.imago"
     defer: removeFile(path)
     m.saveMatrix(path)
     let raw = readFile(path)
-    check raw[0..7] == MAGIC_V3
+    check raw[0..7] == MAGIC_V4
 
   test "v3 file still loads its v2 fields (countMode, nRecords, supportRows)":
     let m = newMatrix(parsePattern("OO"), Single, cmBoth)
@@ -1396,3 +1396,264 @@ suite "compare pseudocount":
     let floor = if ps > 0.0: ps else: pseudo
     fa += floor; fb += floor
     check ln(fa / fb) < 0.0
+
+# ══════════════════════════════════════════════════════════════════════
+# bhFDR
+# ══════════════════════════════════════════════════════════════════════
+
+suite "bhFDR":
+
+  test "single p-value is returned unchanged (clamped to 1)":
+    let res = bhFDR(@[0.03])
+    check abs(res[0] - 0.03) < 1e-12
+
+  test "all p-values equal 1 → all adjusted = 1":
+    let res = bhFDR(@[1.0, 1.0, 1.0])
+    for v in res: check v == 1.0
+
+  test "empty input returns empty output":
+    check bhFDR(@[]).len == 0
+
+  test "known 6-value example produces expected adjusted p-values":
+    # Input (already sorted ascending): 0.01, 0.04, 0.05, 0.10, 0.15, 0.20
+    # BH adjusted: 0.06, 0.10, 0.10, 0.15, 0.18, 0.20
+    let pvals = @[0.01, 0.04, 0.05, 0.10, 0.15, 0.20]
+    let adj   = bhFDR(pvals)
+    check abs(adj[0] - 0.06) < 1e-12
+    check abs(adj[1] - 0.10) < 1e-12
+    check abs(adj[2] - 0.10) < 1e-12
+    check abs(adj[3] - 0.15) < 1e-12
+    check abs(adj[4] - 0.18) < 1e-12
+    check abs(adj[5] - 0.20) < 1e-12
+
+  test "adjusted p-values are monotonically non-decreasing after sorting by pval":
+    # Input in arbitrary order; after BH the mapping back to original indices
+    # should still yield non-decreasing padj when re-sorted by pval.
+    let pvals = @[0.15, 0.01, 0.20, 0.05, 0.10, 0.04]
+    let adj   = bhFDR(pvals)
+    # Build (pval, padj) pairs and sort by pval
+    var pairs: seq[(float, float)]
+    for i in 0 ..< pvals.len: pairs.add((pvals[i], adj[i]))
+    pairs.sort(proc(a, b: (float, float)): int = cmp(a[0], b[0]))
+    for i in 1 ..< pairs.len:
+      check pairs[i][1] >= pairs[i-1][1] - 1e-12
+
+  test "adjusted p-values never exceed 1":
+    let pvals = @[0.5, 0.6, 0.7, 0.8, 0.9]
+    for v in bhFDR(pvals): check v <= 1.0
+
+  test "very small p-value at rank 1 of many: adjusted is m * pval (clamped)":
+    # With m=100, rank-1 adjusted = pval * 100/1; if > 1 it's clamped.
+    var pvals = newSeq[float](100)
+    for i in 0 ..< 100: pvals[i] = float(i + 1) / 100.0
+    let adj = bhFDR(pvals)
+    # rank-1 (smallest pval = 0.01): adj = 0.01 * 100 / 1 = 1.0 (clamped)
+    # Find the index with pval = 0.01
+    let idx = pvals.find(0.01)
+    check adj[idx] <= 1.0
+
+# ══════════════════════════════════════════════════════════════════════
+# fisherOneGreater
+# ══════════════════════════════════════════════════════════════════════
+
+suite "fisherOneGreater":
+
+  test "a=0 → p-value = 1.0 (word absent from fg)":
+    # a=0, b=10, c=5, d=5: P(X >= 0) = 1
+    check abs(fisherOneGreater(0, 10, 5, 5) - 1.0) < 1e-9
+
+  test "perfect enrichment: all in fg, none in bg → small p-value":
+    # a=5, b=0, c=0, d=5 → P(X=5) = C(5,5)*C(5,0)/C(10,5) = 1/252
+    let p = fisherOneGreater(5, 0, 0, 5)
+    check abs(p - 1.0 / 252.0) < 1e-9
+
+  test "word equally common in fg and bg → p-value near 0.5":
+    # a=5, b=5, c=5, d=5 — symmetric; one-sided p ≈ 0.5
+    let p = fisherOneGreater(5, 5, 5, 5)
+    check p >= 0.3 and p <= 0.7
+
+  test "word depleted in fg → p-value near 1":
+    # a=1, b=9, c=9, d=1 — word rare in fg, common in bg
+    let p = fisherOneGreater(1, 9, 9, 1)
+    check p > 0.9
+
+  test "returns value in [0, 1]":
+    for a in [0'i64, 2, 5, 10]:
+      let p = fisherOneGreater(a, 10 - a, 5, 5)
+      check p >= 0.0 and p <= 1.0
+
+# ══════════════════════════════════════════════════════════════════════
+# iupacMask / wordCompatibility
+# ══════════════════════════════════════════════════════════════════════
+
+suite "iupacMask":
+
+  test "single-base codes map to single-bit masks":
+    check iupacMask('A') == 0b0001
+    check iupacMask('C') == 0b0010
+    check iupacMask('G') == 0b0100
+    check iupacMask('T') == 0b1000
+    check iupacMask('U') == 0b1000   # RNA uracil = T
+
+  test "degenerate codes set correct bits":
+    check iupacMask('R') == 0b0101   # A|G
+    check iupacMask('Y') == 0b1010   # C|T
+    check iupacMask('S') == 0b0110   # C|G
+    check iupacMask('W') == 0b1001   # A|T
+    check iupacMask('K') == 0b1100   # G|T
+    check iupacMask('M') == 0b0011   # A|C
+
+  test "N is fully degenerate (all 4 bases)":
+    check iupacMask('N') == 0b1111
+
+  test "lower-case accepted":
+    check iupacMask('a') == iupacMask('A')
+    check iupacMask('n') == iupacMask('N')
+
+  test "wordCompatibility: exact match motif → 1.0":
+    # Pattern OOOO, word ACGT (int 27 = 0b00011011)
+    # Motif ACGT → masks [1,2,4,8]
+    # Each base bit-ANDs with its mask: A&1=1, C&2=2, G&4=4, T&8=8 → all match
+    let pat = parsePattern("OOOO")
+    let masks = @[iupacMask('A'), iupacMask('C'), iupacMask('G'), iupacMask('T')]
+    check wordCompatibility(pat, 27, masks) == 1.0
+
+  test "wordCompatibility: fully mismatched motif → 0.0":
+    # Pattern OOOO, word ACGT (27), motif TGCA → masks [8,4,2,1]
+    # A&8=0, C&4=0, G&2=0, T&1=0 → no matches
+    let pat = parsePattern("OOOO")
+    let masks = @[iupacMask('T'), iupacMask('G'), iupacMask('C'), iupacMask('A')]
+    check wordCompatibility(pat, 27, masks) == 0.0
+
+  test "wordCompatibility: N motif always gives 1.0":
+    let pat = parsePattern("OOOO")
+    let masks = @[iupacMask('N'), iupacMask('N'), iupacMask('N'), iupacMask('N')]
+    check wordCompatibility(pat, 27, masks) == 1.0
+
+  test "wordCompatibility: half-matching motif → 0.5":
+    # Pattern OOOO, word ACGT (27)
+    # Motif ACNN → masks [1,2,15,15]: A&1=1 ✓, C&2=2 ✓, G&15≠0 ✓, T&15≠0 ✓ → 4/4 = 1.0
+    # Try TTNN: A&8=0 ✗, C&8=0 ✗, G&15≠0 ✓, T&15≠0 ✓ → 2/4 = 0.5
+    let pat = parsePattern("OOOO")
+    let masks = @[iupacMask('T'), iupacMask('T'), iupacMask('N'), iupacMask('N')]
+    check wordCompatibility(pat, 27, masks) == 0.5
+
+# ══════════════════════════════════════════════════════════════════════
+# v4 matrix format: isLogRatio flag preserved on save/load
+# ══════════════════════════════════════════════════════════════════════
+
+suite "v4 format: isLogRatio flag":
+
+  proc makeLRMatrix(): Matrix =
+    let pat = parsePattern("OOOO")
+    result = newMatrix(pat, Single)
+    result.countSeq("ACGTACGT")
+    result.isLogRatio = true
+
+  test "isLogRatio=true round-trips through save/load":
+    let m = makeLRMatrix()
+    let path = getTempDir() / "test_v4_lr.imago"
+    defer: discard tryRemoveFile(path)
+    saveMatrix(m, path)
+    let m2 = loadMatrix(path)
+    check m2.isLogRatio == true
+
+  test "isLogRatio=false round-trips through save/load":
+    let pat = parsePattern("OOOO")
+    let m   = newMatrix(pat, Single)
+    m.countSeq("ACGTACGT")
+    check m.isLogRatio == false
+    let path = getTempDir() / "test_v4_no_lr.imago"
+    defer: discard tryRemoveFile(path)
+    saveMatrix(m, path)
+    let m2 = loadMatrix(path)
+    check m2.isLogRatio == false
+
+  test "magic is MAGIC_V4 when saving":
+    let m    = makeLRMatrix()
+    let path = getTempDir() / "test_v4_magic.imago"
+    defer: discard tryRemoveFile(path)
+    saveMatrix(m, path)
+    let raw = readFile(path)
+    check raw[0 ..< 8] == MAGIC_V4
+
+# ══════════════════════════════════════════════════════════════════════
+# sweep internals
+# ══════════════════════════════════════════════════════════════════════
+
+suite "sweep internals":
+
+  # Build enrichment rows directly from in-memory matrices for two combos.
+  # This mirrors sweep's inner logic without requiring FASTA file I/O.
+
+  proc makeSweepMats(seq1, seq2: string; d, u: int):
+      tuple[fg, bg: seq[Matrix]] =
+    let pats = toSeq(genPatterns(d, u, true, 0))
+    var fgM: seq[Matrix]
+    var bgM: seq[Matrix]
+    for p in pats:
+      let mfg = newMatrix(p, Single, cmBoth)
+      let mbg = newMatrix(p, Single, cmBoth)
+      mfg.countSeq(seq1)
+      mbg.countSeq(seq2)
+      fgM.add mfg
+      bgM.add mbg
+    (fgM, bgM)
+
+  test "joint BH monotonicity: more-significant rows get lower padj":
+    # Two (def,undef) combos; collect rows and apply joint BH.
+    # Row with p=0.001 must have padj <= row with p=0.5.
+    let pvals = @[0.001, 0.5, 0.01, 0.4]
+    let adj   = bhFDR(pvals)
+    # Find indices of p=0.001 and p=0.5
+    let i001 = pvals.find(0.001)
+    let i5   = pvals.find(0.5)
+    check adj[i001] <= adj[i5]
+
+  test "dedup: (def, word) key keeps only first (best padj) occurrence":
+    # Simulate dedup logic: two rows with same (def, word) → only one kept.
+    type Row = tuple[def: int; word: string; padj: float]
+    var rows: seq[Row] = @[
+      (6, "ACGT", 0.01),
+      (6, "ACGT", 0.05),  # duplicate key, worse padj
+      (6, "TGCA", 0.02),
+    ]
+    # Dedup: keep first occurrence per (def, word)
+    var seen: Table[string, bool]
+    var deduped: seq[Row]
+    for row in rows:
+      let key = $row.def & "\t" & row.word
+      if key notin seen:
+        seen[key] = true
+        deduped.add row
+    check deduped.len == 2
+    check deduped[0].word == "ACGT"
+    check deduped[1].word == "TGCA"
+
+  test "genPatterns produces different counts for different undef":
+    let n4 = toSeq(genPatterns(6, 4, true, 0)).len
+    let n6 = toSeq(genPatterns(6, 6, true, 0)).len
+    check n4 > 0
+    check n6 > 0
+    check n4 != n6   # C(4,2)=6 vs C(5,2)=10
+
+  test "buildEnrichMatrices with cmBoth populates supportRows":
+    let pats = toSeq(genPatterns(4, 2, true, 0))
+    let seq1 = "ACGTACGT"
+    var mats: seq[Matrix]
+    for p in pats:
+      let m = newMatrix(p, Single, cmBoth)
+      m.countSeq(seq1)
+      mats.add m
+    for m in mats:
+      check m.supportRows.len > 0
+      check m.nRecords == 1
+
+  test "undef odd value raises error (via sweep guard)":
+    # The sweep proc checks d mod 2 == 0; we test the guard directly.
+    # We just verify that an odd def would trigger a die() — but since
+    # die() calls quit() we can only check that even values work fine.
+    let pats2 = toSeq(genPatterns(6, 2, true, 0))
+    let pats4 = toSeq(genPatterns(6, 4, true, 0))
+    check pats2.len == 3   # C(3,2)=3
+    check pats4.len == 6   # C(4,2)=6

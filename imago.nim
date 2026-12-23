@@ -1909,6 +1909,172 @@ proc matchMotif(
   logInfo(&"{rows.len} words emitted  motif={motif}")
 
 # ══════════════════════════════════════════════════════════════════════
+# Subcommand: sweep (parameter sweep of (def,undef) with joint BH FDR)
+# ══════════════════════════════════════════════════════════════════════
+
+type SweepRow = object
+  def:        int
+  undef:      int
+  pattern:    string
+  word:       string
+  fgCount:    int64
+  fgTotal:    int64
+  bgCount:    int64
+  bgTotal:    int64
+  log2Enrich: float
+  pval:       float
+  padj:       float
+
+proc sweep(
+    fg:       seq[string],
+    bg:       seq[string] = @[],
+    defs:     seq[int]    = @[6, 8],
+    maxUndef: int         = -1,
+    locked:   bool        = true,
+    strand:   string      = "single",
+    top:      int         = 0,
+    minLog2:  float       = NegInf,
+    maxPadj:  float       = 1.0,
+    noHeader: bool        = false,
+    presence: bool        = true,
+    dedup:    bool        = false,
+) =
+  ## Parameter sweep over (def, undef) combinations with joint BH FDR.
+  ##
+  ## For each pair (d, u) where d is in --defs and u ranges from 2 to
+  ## --max-undef (default = d) in steps of 2, builds foreground and
+  ## background matrices in-memory and collects enrichment rows.  All
+  ## rows from all parameter combinations are pooled and a single joint
+  ## Benjamini-Hochberg correction is applied, so adjusted p-values are
+  ## comparable across the sweep.
+  ##
+  ## Use --dedup to keep at most one row per (def, word) pair — the row
+  ## with the lowest adjusted p-value — removing redundancy when the same
+  ## defined-base word is detected by multiple patterns with different gap
+  ## arrangements.
+  ##
+  ## Examples:
+  ##   imago sweep bound.fa --bg upstream.fa
+  ##   imago sweep bound.fa --bg upstream.fa --defs 6 8 --max-undef 8
+  ##   imago sweep bound.fa --bg upstream.fa --max-padj 0.05 --dedup
+  ##   imago sweep chip.fa  --bg input.fa --strand double --top 100
+
+  if fg.len == 0: die("Foreground FASTA file(s) required (positional args).")
+  if bg.len == 0: die("--bg FASTA file(s) required.")
+
+  let sm = resolveStrand(strand)
+  let cm = if presence: cmBoth else: cmOccurrences
+
+  var allRows: seq[SweepRow]
+
+  for d in defs:
+    if d mod 2 != 0: die(&"--defs values must be even; got {d}")
+    let uMax = if maxUndef < 0: d else: maxUndef
+    var u = 2
+    while u <= uMax:
+      let pats = toSeq(genPatterns(d, u, locked, 0))
+      if pats.len == 0:
+        u += 2
+        continue
+
+      tick(&"Building matrices  def={d}  undef={u}  patterns={pats.len}…")
+      let fgMats = buildEnrichMatrices(fg, pats, sm, cm)
+      let bgMats = buildEnrichMatrices(bg, pats, sm, cm)
+      clearTick()
+
+      let hasFgPres = fgMats.len > 0 and fgMats[0].supportRows.len > 0
+      let hasBgPres = bgMats.len > 0 and bgMats[0].supportRows.len > 0
+      let usePres   = presence and hasFgPres and hasBgPres
+
+      let rowsBefore = allRows.len
+      for pi in 0 ..< fgMats.len:
+        let mfg   = fgMats[pi]
+        let mbg   = bgMats[pi]
+        let fgTot = int64(if usePres: mfg.nRecords else: mfg.validWindows)
+        let bgTot = int64(if usePres: mbg.nRecords else: mbg.validWindows)
+        if fgTot <= 0 or bgTot <= 0: continue
+
+        for r in 0 ..< mfg.dim:
+          for c2 in 0 ..< mfg.rows[r].len:
+            let fgCnt = int64(
+              if usePres: mfg.supportRows[r][c2]
+              else:        mfg.rows[r][c2])
+            if fgCnt == 0: continue
+
+            let bgCnt = int64(
+              if usePres:
+                if r < mbg.supportRows.len and c2 < mbg.supportRows[r].len:
+                  mbg.supportRows[r][c2] else: 0'u32
+              else:
+                if c2 < mbg.rows[r].len: mbg.rows[r][c2] else: 0'u32)
+
+            let fgFreq = float(fgCnt) / float(fgTot)
+            let bgFreq = float(bgCnt) / float(bgTot)
+            let log2e  = if bgFreq > 0.0: log2(fgFreq / bgFreq) else: Inf
+            let a   = fgCnt;       let b  = fgTot - fgCnt
+            let cct = bgCnt;       let dd = bgTot - bgCnt
+            let pval = if usePres: fisherOneGreater(a, b, cct, dd)
+                       else:        twoProportionZGreater(a, b, cct, dd)
+            allRows.add SweepRow(
+              def:        d,
+              undef:      u,
+              pattern:    mfg.pat.patString,
+              word:       decodeWordInt(mfg.pat, cellToWord(mfg, r, c2)),
+              fgCount:    fgCnt,
+              fgTotal:    fgTot,
+              bgCount:    bgCnt,
+              bgTotal:    bgTot,
+              log2Enrich: log2e,
+              pval:       pval,
+            )
+
+      logInfo(&"def={d}  undef={u}  raw_words={allRows.len - rowsBefore}")
+      u += 2
+
+  if allRows.len == 0:
+    logWarn("No words found in foreground; nothing to report.")
+    return
+
+  # Joint BH FDR across all (def, undef) combinations.
+  let padjs = bhFDR(allRows.mapIt(it.pval))
+  for i in 0 ..< allRows.len: allRows[i].padj = padjs[i]
+
+  # Sort: padj ascending, pval ascending, log2 enrichment descending.
+  allRows.sort(proc(a, b: SweepRow): int =
+    if a.padj != b.padj: cmp(a.padj, b.padj)
+    elif a.pval != b.pval: cmp(a.pval, b.pval)
+    else: cmp(b.log2Enrich, a.log2Enrich))
+
+  # Apply --min-log2 and --max-padj filters.
+  allRows = allRows.filterIt(it.log2Enrich >= minLog2 and it.padj <= maxPadj)
+
+  # --dedup: keep best row per (def, word), discarding redundant gap arrangements.
+  if dedup:
+    var seen: Table[string, bool]
+    var deduped: seq[SweepRow]
+    for row in allRows:
+      let key = $row.def & "\t" & row.word
+      if key notin seen:
+        seen[key] = true
+        deduped.add row
+    allRows = deduped
+
+  if top > 0 and allRows.len > top: allRows.setLen(top)
+
+  if not noHeader:
+    echo "def\tundef\tpattern\tword\tfg_count\tfg_total\tbg_count\tbg_total\tlog2_enrichment\tpval\tpadj"
+  for row in allRows:
+    let log2s =
+      if row.log2Enrich == Inf:      "Inf"
+      elif row.log2Enrich == NegInf: "-Inf"
+      elif isNaN(row.log2Enrich):    "NaN"
+      else:                          &"{row.log2Enrich:.4f}"
+    echo &"{row.def}\t{row.undef}\t{row.pattern}\t{row.word}\t" &
+         &"{row.fgCount}\t{row.fgTotal}\t{row.bgCount}\t{row.bgTotal}\t" &
+         &"{log2s}\t{row.pval:.4e}\t{row.padj:.4e}"
+  logInfo(&"{allRows.len} words emitted  sweep={defs.len} def(s)")
+
+# ══════════════════════════════════════════════════════════════════════
 # Entry point
 # ══════════════════════════════════════════════════════════════════════
 
@@ -1924,6 +2090,7 @@ when isMainModule and not defined(imagoTest):
     [compare,  doc = "Log-ratio comparison of two matrix sets"],
     [words,    doc = "Decode matrix cells → ranked word table (TSV)"],
     [enrich,   doc = "Test spaced-word enrichment: fg vs bg corpus (Fisher/z-test + BH FDR)"],
+    [sweep,    doc = "Sweep (def,undef) parameter space; joint BH FDR across all combinations"],
     [matchMotif, cmdName = "match",
                  doc = "Rank spaced words by compatibility with an IUPAC motif"],
     [hist,     doc = "Histogram of image-vector values"],
