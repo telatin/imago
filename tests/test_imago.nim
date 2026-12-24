@@ -1657,3 +1657,176 @@ suite "sweep internals":
     let pats4 = toSeq(genPatterns(6, 4, true, 0))
     check pats2.len == 3   # C(3,2)=3
     check pats4.len == 6   # C(4,2)=6
+
+# ══════════════════════════════════════════════════════════════════════
+# lnchoose: log binomial coefficient
+# ══════════════════════════════════════════════════════════════════════
+
+suite "lnchoose":
+
+  test "k=0 always returns 0.0 (C(n,0)=1)":
+    check lnchoose(10, 0) == 0.0
+    check lnchoose(1, 0)  == 0.0
+
+  test "k=n always returns 0.0 (C(n,n)=1)":
+    check lnchoose(10, 10) == 0.0
+    check lnchoose(1, 1)   == 0.0
+
+  test "k < 0 returns NegInf":
+    check lnchoose(5, -1) == NegInf
+
+  test "k > n returns NegInf":
+    check lnchoose(5, 6) == NegInf
+
+  test "C(4,2)=6 → ln(6)":
+    check abs(lnchoose(4, 2) - ln(6.0)) < 1e-9
+
+  test "C(5,2)=10 → ln(10)":
+    check abs(lnchoose(5, 2) - ln(10.0)) < 1e-9
+
+  test "C(6,3)=20 → ln(20)":
+    check abs(lnchoose(6, 3) - ln(20.0)) < 1e-9
+
+  test "symmetric: C(n,k)=C(n,n-k)":
+    check abs(lnchoose(8, 3) - lnchoose(8, 5)) < 1e-9
+
+# ══════════════════════════════════════════════════════════════════════
+# twoProportionZGreater
+# ══════════════════════════════════════════════════════════════════════
+
+suite "twoProportionZGreater":
+
+  test "fg proportion >> bg → small p-value":
+    # fg: 90 yes, 10 no; bg: 10 yes, 90 no
+    let p = twoProportionZGreater(90, 10, 10, 90)
+    check p < 0.001
+
+  test "equal proportions → p ≈ 0.5":
+    # fg: 50/100; bg: 50/100
+    let p = twoProportionZGreater(50, 50, 50, 50)
+    check abs(p - 0.5) < 0.05
+
+  test "fg proportion < bg → p > 0.5":
+    # fg: 10 yes, 90 no; bg: 90 yes, 10 no (depleted)
+    let p = twoProportionZGreater(10, 90, 90, 10)
+    check p > 0.5
+
+  test "fg total zero → 1.0":
+    check twoProportionZGreater(0, 0, 50, 50) == 1.0
+
+  test "bg total zero → 1.0":
+    check twoProportionZGreater(50, 50, 0, 0) == 1.0
+
+  test "word absent from both fg and bg (pPool=0) → 1.0":
+    check twoProportionZGreater(0, 100, 0, 100) == 1.0
+
+  test "word present in all observations (pPool=1) → 1.0":
+    check twoProportionZGreater(100, 0, 100, 0) == 1.0
+
+  test "returns value in [0, 1]":
+    for a in [0'i64, 20, 80, 100]:
+      let p = twoProportionZGreater(a, 100 - a, 50, 50)
+      check p >= 0.0 and p <= 1.0
+
+# ══════════════════════════════════════════════════════════════════════
+# rcIupacMask
+# ══════════════════════════════════════════════════════════════════════
+
+suite "rcIupacMask":
+
+  test "A (0001) → T (1000)":
+    check rcIupacMask(0b0001) == 0b1000
+
+  test "T (1000) → A (0001)":
+    check rcIupacMask(0b1000) == 0b0001
+
+  test "C (0010) → G (0100)":
+    check rcIupacMask(0b0010) == 0b0100
+
+  test "G (0100) → C (0010)":
+    check rcIupacMask(0b0100) == 0b0010
+
+  test "R=A|G (0101) → Y=C|T (1010)":
+    check rcIupacMask(0b0101) == 0b1010
+
+  test "Y=C|T (1010) → R=A|G (0101)":
+    check rcIupacMask(0b1010) == 0b0101
+
+  test "N (1111) → N (1111)":
+    check rcIupacMask(0b1111) == 0b1111
+
+  test "is an involution: rc(rc(x)) == x for all 4-bit values":
+    for x in 0 .. 15:
+      check rcIupacMask(rcIupacMask(x)) == x
+
+  test "matches iupacMask RC pairs via iupacMask":
+    # rcIupacMask(iupacMask(X)) should equal iupacMask(RC(X))
+    check rcIupacMask(iupacMask('A')) == iupacMask('T')
+    check rcIupacMask(iupacMask('C')) == iupacMask('G')
+    check rcIupacMask(iupacMask('G')) == iupacMask('C')
+    check rcIupacMask(iupacMask('T')) == iupacMask('A')
+    check rcIupacMask(iupacMask('R')) == iupacMask('Y')
+    check rcIupacMask(iupacMask('S')) == iupacMask('S')   # S=C|G is self-complementary
+
+# ══════════════════════════════════════════════════════════════════════
+# parseMotifMasks and rcMotifMasks
+# ══════════════════════════════════════════════════════════════════════
+
+suite "parseMotifMasks and rcMotifMasks":
+
+  test "exact-length motif maps each base to its IUPAC mask":
+    let pat   = parsePattern("OOOO")
+    let masks = parseMotifMasks("ACGT", pat)
+    check masks.len == 4
+    check masks[0] == iupacMask('A')
+    check masks[1] == iupacMask('C')
+    check masks[2] == iupacMask('G')
+    check masks[3] == iupacMask('T')
+
+  test "gap characters '-' are skipped, defined positions filled in order":
+    let pat   = parsePattern("OOOO")
+    let masks = parseMotifMasks("A-C-GT", pat)   # 4 non-gap chars → A,C,G,T
+    check masks[0] == iupacMask('A')
+    check masks[1] == iupacMask('C')
+    check masks[2] == iupacMask('G')
+    check masks[3] == iupacMask('T')
+
+  test "short motif pads remaining positions with N (0b1111)":
+    let pat   = parsePattern("OOOO")
+    let masks = parseMotifMasks("AC", pat)        # only 2 chars for def=4
+    check masks[0] == iupacMask('A')
+    check masks[1] == iupacMask('C')
+    check masks[2] == 0b1111
+    check masks[3] == 0b1111
+
+  test "degenerate IUPAC codes are preserved":
+    let pat   = parsePattern("OOOO")
+    let masks = parseMotifMasks("RNYN", pat)
+    check masks[0] == iupacMask('R')   # A|G
+    check masks[1] == iupacMask('N')   # wildcard
+    check masks[2] == iupacMask('Y')   # C|T
+    check masks[3] == iupacMask('N')
+
+  test "rcMotifMasks reverses and RC's each mask":
+    # AAAA motif → all mask(A) → RC should be all mask(T) in reverse order
+    let pat   = parsePattern("OOOO")
+    let fwd   = parseMotifMasks("AAAA", pat)
+    let rc    = rcMotifMasks(fwd)
+    check rc.len == 4
+    for m in rc:
+      check m == iupacMask('T')
+
+  test "rcMotifMasks is an involution: rc(rc(masks)) == masks":
+    let pat   = parsePattern("OOOOOO")
+    let fwd   = parseMotifMasks("ACGRYN", pat)
+    let rc    = rcMotifMasks(fwd)
+    let rcrc  = rcMotifMasks(rc)
+    check rcrc == fwd
+
+  test "rcMotifMasks of self-complementary motif S=CG equals itself reversed":
+    # S=C|G is self-complementary; a motif of all S should RC to all S
+    let pat   = parsePattern("OOOO")
+    let fwd   = parseMotifMasks("SSSS", pat)
+    let rc    = rcMotifMasks(fwd)
+    for m in rc:
+      check m == iupacMask('S')
