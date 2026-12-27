@@ -427,8 +427,13 @@ proc clearTick() =
 proc logInfo(msg: string) = stderr.writeLine("\e[32m•\e[0m " & msg)
 proc logWarn(msg: string) = stderr.writeLine("\e[33m!\e[0m " & msg)
 
-template die(msg: string) =
-  stderr.writeLine("\e[31m✗\e[0m " & msg); quit(1)
+when defined(imagoTest):
+  type ImagoDieError = object of CatchableError
+  template die(msg: string) =
+    raise newException(ImagoDieError, msg)
+else:
+  template die(msg: string) =
+    stderr.writeLine("\e[31m✗\e[0m " & msg); quit(1)
 
 # ══════════════════════════════════════════════════════════════════════
 # Shared helpers
@@ -1551,7 +1556,7 @@ proc buildEnrichMatrices(inputs: seq[string]; pats: seq[Pattern];
 
 proc enrich(
     fg:       seq[string],
-    bg:       seq[string],
+    bg:       seq[string] = @[],
     matFg:    string = "",
     matBg:    string = "",
     def:      int    = 8,

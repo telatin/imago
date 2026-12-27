@@ -1830,3 +1830,100 @@ suite "parseMotifMasks and rcMotifMasks":
     let rc    = rcMotifMasks(fwd)
     for m in rc:
       check m == iupacMask('S')
+
+# ══════════════════════════════════════════════════════════════════════
+# CLI dispatch: enrich and sweep
+# ══════════════════════════════════════════════════════════════════════
+
+dispatchGen(enrich, dispatchName = "dispatchEnrich")
+dispatchGen(sweep,  dispatchName = "dispatchSweep")
+
+suite "enrich and sweep CLI dispatch":
+
+  test "enrich accepts --mat-fg and --mat-bg without --bg":
+    let tmpDir = getTempDir() / "imago_test_enrich_mat"
+    let fgDir  = tmpDir / "fg"
+    let bgDir  = tmpDir / "bg"
+    createDir(fgDir)
+    createDir(bgDir)
+    defer: removeDir(tmpDir)
+
+    let pat = parsePattern("OOOO")
+    let mFg = newMatrix(pat, Single, cmBoth)
+    let mBg = newMatrix(pat, Single, cmBoth)
+    for _ in 0 ..< 5: mFg.countSeq("CGCGCGCG")
+    for _ in 0 ..< 5: mBg.countSeq("ATATATAT")
+    saveMatrix(mFg, fgDir / pat.patString & ".imago")
+    saveMatrix(mBg, bgDir / pat.patString & ".imago")
+
+    # Regression check: bg must default to @[] so cligen does not reject
+    # pre-built matrix mode with ParseError("Missing ... bg").
+    dispatchEnrich(@["--mat-fg", fgDir, "--mat-bg", bgDir,
+                     "--no-header", "--top", "1"])
+
+  test "enrich accepts positional fg FASTA and --bg FASTA":
+    let tmpDir = getTempDir() / "imago_test_enrich_fa"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+
+    let fgFa = tmpDir / "fg.fa"
+    let bgFa = tmpDir / "bg.fa"
+    writeFile(fgFa, ">s1\nCGCGCGCG\n>s2\nCGCGCGCG\n")
+    writeFile(bgFa, ">b1\nATATATAT\n>b2\nATATATAT\n")
+
+    dispatchEnrich(@[fgFa, "--bg", bgFa, "--def", "4", "--undef", "0",
+                     "--no-header", "--top", "1"])
+
+  test "enrich accepts multiple positional fg files and multiple --bg flags":
+    let tmpDir = getTempDir() / "imago_test_enrich_multi"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+
+    let fg1 = tmpDir / "fg1.fa"
+    let fg2 = tmpDir / "fg2.fa"
+    let bg1 = tmpDir / "bg1.fa"
+    let bg2 = tmpDir / "bg2.fa"
+    writeFile(fg1, ">s1\nCGCGCGCG\n")
+    writeFile(fg2, ">s2\nCGCGCGCG\n")
+    writeFile(bg1, ">b1\nATATATAT\n")
+    writeFile(bg2, ">b2\nATATATAT\n")
+
+    dispatchEnrich(@[fg1, fg2, "--bg", bg1, "--bg", bg2,
+                     "--def", "4", "--undef", "0",
+                     "--no-header", "--top", "1"])
+
+  test "enrich validates missing and conflicting input arguments":
+    expect(ImagoDieError):
+      dispatchEnrich(@[])
+    expect(ImagoDieError):
+      dispatchEnrich(@["fg.fa"])
+    expect(ImagoDieError):
+      dispatchEnrich(@["--bg", "bg.fa"])
+    expect(ImagoDieError):
+      dispatchEnrich(@["--mat-fg", "fg_dir"])
+    expect(ImagoDieError):
+      dispatchEnrich(@["--mat-bg", "bg_dir"])
+    expect(ImagoDieError):
+      dispatchEnrich(@["fg.fa", "--mat-fg", "fg_dir", "--mat-bg", "bg_dir"])
+    expect(ImagoDieError):
+      dispatchEnrich(@["--bg", "bg.fa", "--mat-fg", "fg_dir", "--mat-bg", "bg_dir"])
+
+  test "sweep accepts positional fg and --bg, and rejects invalid arguments":
+    let tmpDir = getTempDir() / "imago_test_sweep_cli"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+
+    let fgFa = tmpDir / "fg.fa"
+    let bgFa = tmpDir / "bg.fa"
+    writeFile(fgFa, ">s1\nCGCGCGCG\n>s2\nCGCGCGCG\n")
+    writeFile(bgFa, ">b1\nATATATAT\n>b2\nATATATAT\n")
+
+    dispatchSweep(@[fgFa, "--bg", bgFa, "--defs,@=,4", "--max-undef", "2",
+                    "--no-header", "--top", "1"])
+
+    expect(ImagoDieError):
+      dispatchSweep(@[fgFa])
+    expect(ImagoDieError):
+      dispatchSweep(@["--bg", bgFa])
+    expect(ImagoDieError):
+      dispatchSweep(@[fgFa, "--bg", bgFa, "--defs,@=,5"])
