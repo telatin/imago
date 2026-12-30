@@ -19,7 +19,7 @@ imago match [options] <file-or-dir> [...]
 | `--motif` | — | IUPAC consensus string (required) |
 | `--top` | `0` | Emit only the top N rows (0 = all) |
 | `--minCompat` | `0.0` | Minimum compatibility score (0–1) to report |
-| `--minScore` | `0.0` | Minimum word score (frequency or log-ratio) |
+| `--minScore` | `-inf` | Minimum word score (frequency or log-ratio); negative log-ratios included by default |
 | `--minPrev` | `0.0` | Minimum prevalence (requires `--count-mode presence` or `both`) |
 | `--logRatio` | `false` | Force float32 interpretation (auto-detected for v4 matrices) |
 | `--bothOrient` | `true` | Also score RC of each word against RC of motif; report best |

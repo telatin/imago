@@ -22,7 +22,7 @@ imago compare --srcA <dir> --srcB <dir> [options]
 | `--pseudo` | `0.1` | Pseudocount fraction |
 | `--verbose` | `false` | Log each output path |
 
-Log-ratio matrices are written with a type flag (`v4` format) so that `imago score`, `imago words`, and `imago match` automatically interpret cell values as `float32` log-ratios rather than raw counts. The `--log-ratio` flag on `imago words` is still accepted for backward compatibility with matrices produced by older versions.
+Log-ratio matrices are written with a type flag (`v4` format) so that `imago score`, `imago words`, and `imago match` automatically interpret cell values as `float32` log-ratios rather than raw counts. The `--log-ratio` flag on `imago words` is still accepted for backward compatibility with matrices produced by older versions. Prevalence/support data from corpus A is **not** carried into the log-ratio output (it would be misleading), so `words`/`match` report no `prevalence` column for `compare` output; both source directories are recorded as provenance.
 
 ```bash
 # Compare repeat-rich vs unique-sequence matrices

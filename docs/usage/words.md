@@ -17,7 +17,7 @@ imago words [options] <file-or-dir> [...]
 | Option | Default | Description |
 |---|---|---|
 | `--top` | `0` | Emit only the top N words by score (0 = all) |
-| `--minScore` | `0.0` | Skip words with score below this threshold |
+| `--minScore` | `-inf` | Skip words with score below this threshold (negative log-ratios included by default) |
 | `--minPrev` | `0.0` | Skip words with prevalence below this fraction |
 | `--logRatio` | `false` | Force float32 interpretation (auto-detected for v4 matrices) |
 | `--expandRc` | `false` | Add a column with the reverse-complement partner word |
@@ -36,7 +36,7 @@ Arguments can be individual `.imago` files or directories; directories are expan
 | `freq` | `count / corpus_valid_windows` |
 | `prevalence` | `support_records / eligible_records` (when available) |
 
-For log-ratio matrices the `count` and `freq` columns are replaced by a single `log_ratio` column. Positive = enriched in `--src-a`; negative = enriched in `--src-b`. The flag is detected automatically from the file header for matrices produced by `imago compare`; `--log-ratio` can be used as a manual override for older files.
+For log-ratio matrices the `count` and `freq` columns are replaced by a single `log_ratio` column. Positive = enriched in `--src-a`; negative = enriched in `--src-b`. Because `--min-score` defaults to `-inf`, **both directions are reported by default**; pass `--min-score 0` to keep only `--src-a`-enriched words. The flag is detected automatically from the file header for matrices produced by `imago compare`; `--log-ratio` can be used as a manual override for older files. Log-ratio matrices carry no prevalence data, so the `prevalence` column is omitted for `compare` output.
 
 **BED6 output (`--positions`):**
 
