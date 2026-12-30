@@ -1927,3 +1927,187 @@ suite "enrich and sweep CLI dispatch":
       dispatchSweep(@["--bg", bgFa])
     expect(ImagoDieError):
       dispatchSweep(@[fgFa, "--bg", bgFa, "--defs,@=,5"])
+
+# ══════════════════════════════════════════════════════════════════════
+# Phase 1 fixes: version sync, safe output names, compare prevalence,
+# enrich mixed-mode rejection, log-ratio min-score default
+# ══════════════════════════════════════════════════════════════════════
+
+dispatchGen(score,      dispatchName = "dispatchScore")
+dispatchGen(words,      dispatchName = "dispatchWords")
+dispatchGen(compare,    dispatchName = "dispatchCompare")
+dispatchGen(matchMotif, dispatchName = "dispatchMatch")
+
+when defined(posix):
+  import std/posix as px
+  proc captureStdout(body: proc()): string =
+    ## Redirect fd 1 to a temp file, run body, restore, return captured text.
+    let tmpPath = getTempDir() / "imago_stdout_capture.txt"
+    stdout.flushFile()
+    let savedFd = px.dup(1)
+    let tmpFd = px.open(tmpPath.cstring, px.O_WRONLY or px.O_CREAT or px.O_TRUNC, 0o644)
+    discard px.dup2(tmpFd, 1)
+    try:
+      body()
+      stdout.flushFile()
+    finally:
+      discard px.dup2(savedFd, 1)
+      discard px.close(tmpFd)
+      discard px.close(savedFd)
+    result = readFile(tmpPath)
+    discard tryRemoveFile(tmpPath)
+
+suite "version sync":
+  test "IMAGO_VERSION matches imago.nimble version":
+    let nimblePath = currentSourcePath().parentDir.parentDir / "imago.nimble"
+    var ver = ""
+    for line in lines(nimblePath):
+      let s = line.strip()
+      if s.startsWith("version"):
+        let parts = s.split('=', 1)
+        if parts.len == 2: ver = parts[1].strip().strip(chars = {'"'})
+    check ver.len > 0
+    check ver == IMAGO_VERSION
+
+suite "safe sequence names":
+  test "path separators are neutralized":
+    check safeSeqName("../escaped") == ".._escaped"
+    check safeSeqName("/abs/path") == "_abs_path"
+    check safeSeqName("a\\b") == "a_b"
+  test "dot and empty names fall back":
+    check safeSeqName("..") == "seq"
+    check safeSeqName(".") == "seq"
+    check safeSeqName("") == "seq"
+    check safeSeqName("", "custom") == "custom"
+  test "legitimate names are preserved":
+    check safeSeqName("chr1:100-200") == "chr1:100-200"
+    check safeSeqName("seq_01") == "seq_01"
+  test "control characters are replaced":
+    check safeSeqName("a\tb") == "a_b"
+
+suite "score output stays inside out-dir":
+  test "traversal header cannot escape the output directory":
+    let tmpDir = getTempDir() / "imago_test_traversal"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+    let matDir = tmpDir / "mat"
+    let outDir = tmpDir / "out"
+    createDir(matDir)
+    let pat = parsePattern("OO")
+    let m = newMatrix(pat, Single)
+    m.countSeq("ACGTACGT")
+    saveMatrix(m, matDir / pat.patString & ".imago")
+    let fa = tmpDir / "q.fa"
+    writeFile(fa, ">../escaped\nACGTACGT\n")
+    dispatchScore(@[fa, "--matrix-dir", matDir, "--out-dir", outDir, "--out-fmt", "tsv"])
+    check fileExists(outDir / ".._escaped.tsv")
+    check not fileExists(tmpDir / "escaped.tsv")
+  test "bedGraph track name escapes quotes":
+    let path = getTempDir() / "imago_test_bgquote.bedgraph"
+    defer: discard tryRemoveFile(path)
+    writeBedGraph(@[0.0'f32, 1.0'f32], "a\"b", "chr1", path)
+    let content = readFile(path)
+    check not content.contains("a\"b")
+    check content.contains("a'b")
+
+suite "compare drops corpus-A prevalence":
+  proc buildCMat(s: string; cm: CountMode): Matrix =
+    result = newMatrix(parsePattern("OOOO"), Single, cm)
+    result.countSeq(s)
+
+  test "compare output carries no support rows":
+    let tmpDir = getTempDir() / "imago_test_compare_prev"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+    let aDir = tmpDir / "a"; let bDir = tmpDir / "b"; let oDir = tmpDir / "lr"
+    createDir(aDir); createDir(bDir)
+    saveMatrix(buildCMat("CGCGCGCG", cmBoth), aDir / "OOOO.imago")
+    saveMatrix(buildCMat("ATATATAT", cmBoth), bDir / "OOOO.imago")
+    dispatchCompare(@["--src-a", aDir, "--src-b", bDir, "--out-dir", oDir])
+    let mLr = loadMatrix(oDir / "OOOO.imago")
+    check mLr.isLogRatio
+    check mLr.supportRows.len == 0
+    check mLr.nRecords == 0
+    check mLr.countMode == cmOccurrences
+
+  test "legacy log-ratio matrix with support rows reports no prevalence":
+    let m = buildCMat("CGCGCGCG", cmBoth)
+    m.isLogRatio = true   # simulate a pre-fix v4 file that kept support rows
+    let rows = collectWords(m, logRatio = false, minScore = NegInf,
+                            minPrev = 0.0, expandRc = false)
+    check rows.len > 0
+    for row in rows: check isNaN(row.prevalence)
+
+suite "log-ratio min-score default":
+  proc buildCMat(s: string; cm: CountMode): Matrix =
+    result = newMatrix(parsePattern("OOOO"), Single, cm)
+    result.countSeq(s)
+  proc makeLR(tmpDir: string): string =
+    let aDir = tmpDir / "a"; let bDir = tmpDir / "b"; let oDir = tmpDir / "lr"
+    createDir(aDir); createDir(bDir)
+    saveMatrix(buildCMat("CGCGCGCG", cmBoth), aDir / "OOOO.imago")
+    saveMatrix(buildCMat("ATATATAT", cmBoth), bDir / "OOOO.imago")
+    dispatchCompare(@["--src-a", aDir, "--src-b", bDir, "--out-dir", oDir])
+    oDir / "OOOO.imago"
+
+  when defined(posix):
+    test "words includes negative log-ratios and omits prevalence by default":
+      let tmpDir = getTempDir() / "imago_test_words_lr"
+      createDir(tmpDir)
+      defer: removeDir(tmpDir)
+      let lr = makeLR(tmpDir)
+      let captured = captureStdout(proc() = dispatchWords(@[lr, "--no-header"]))
+      check not captured.contains("prevalence")
+      var hasNegative = false
+      for line in captured.splitLines():
+        let f = line.split('\t')
+        if f.len >= 3 and parseFloat(f[2]) < 0.0: hasNegative = true
+      check hasNegative
+
+    test "match includes negative log-ratio scores by default":
+      let tmpDir = getTempDir() / "imago_test_match_lr"
+      createDir(tmpDir)
+      defer: removeDir(tmpDir)
+      let lr = makeLR(tmpDir)
+      let captured = captureStdout(proc() =
+        dispatchMatch(@[lr, "--motif", "NNNN", "--no-header"]))
+      var hasNegative = false
+      for line in captured.splitLines():
+        let f = line.split('\t')
+        if f.len >= 4 and parseFloat(f[3]) < 0.0: hasNegative = true
+      check hasNegative
+
+suite "enrich mixed count-mode rejection":
+  test "mixed presence/occurrence matrices raise a clean error":
+    let tmpDir = getTempDir() / "imago_test_enrich_mixed"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+    let fgDir = tmpDir / "fg"; let bgDir = tmpDir / "bg"
+    createDir(fgDir); createDir(bgDir)
+    let mBoth = newMatrix(parsePattern("OO"), Single, cmBoth)
+    mBoth.countSeq("CGCG")
+    saveMatrix(mBoth, fgDir / "OO.imago")
+    let mOcc = newMatrix(parsePattern("OOOO"), Single, cmOccurrences)
+    mOcc.countSeq("CGCG")
+    saveMatrix(mOcc, fgDir / "OOOO.imago")
+    for p in ["OO", "OOOO"]:
+      let mb = newMatrix(parsePattern(p), Single, cmBoth)
+      mb.countSeq("ATAT")
+      saveMatrix(mb, bgDir / p & ".imago")
+    expect(ImagoDieError):
+      dispatchEnrich(@["--mat-fg", fgDir, "--mat-bg", bgDir, "--no-header"])
+
+  test "uniform occurrences-only falls back to z-test without error":
+    let tmpDir = getTempDir() / "imago_test_enrich_occ"
+    createDir(tmpDir)
+    defer: removeDir(tmpDir)
+    let fgDir = tmpDir / "fg"; let bgDir = tmpDir / "bg"
+    createDir(fgDir); createDir(bgDir)
+    for p in ["OO", "OOOO"]:
+      let mf = newMatrix(parsePattern(p), Single, cmOccurrences)
+      mf.countSeq("CGCG")
+      saveMatrix(mf, fgDir / p & ".imago")
+      let mb = newMatrix(parsePattern(p), Single, cmOccurrences)
+      mb.countSeq("ATAT")
+      saveMatrix(mb, bgDir / p & ".imago")
+    dispatchEnrich(@["--mat-fg", fgDir, "--mat-bg", bgDir, "--no-header", "--top", "1"])

@@ -1,5 +1,5 @@
 ## imago — spaced-word image vectors for DNA sequences
-## v0.3.0
+## v0.4.1
 ##
 ## A modern reimplementation of DNAC (Campagna, 2007).
 ## Spaced-word (gapped pattern) frequency matrices → per-sequence
@@ -30,7 +30,7 @@ func makeEncTable(): array[256, int8] =
 
 const BASE_ENC = makeEncTable()
 
-const IMAGO_VERSION = "0.3.0"
+const IMAGO_VERSION = "0.4.1"
 
 # ══════════════════════════════════════════════════════════════════════
 # Pattern
@@ -396,7 +396,8 @@ proc writeTsv(v: seq[float32]; seqName, path: string) =
 proc writeBedGraph(v: seq[float32]; seqName, chrom, path: string) =
   let f = open(path, fmWrite)
   defer: f.close()
-  f.writeLine(&"track type=bedGraph name=\"{seqName}\" description=\"imago\"")
+  let trackName = seqName.replace('"', '\'')
+  f.writeLine(&"track type=bedGraph name=\"{trackName}\" description=\"imago\"")
   for i, x in v:
     if x != 0.0: f.writeLine(&"{chrom}\t{i}\t{i+1}\t{x:.6g}")
 
@@ -485,6 +486,16 @@ func fmtExt(f: OutFmt): string =
   of ofFloat:    ".float"
   of ofTsv:      ".tsv"
   of ofBedGraph: ".bedgraph"
+
+func safeSeqName(name: string; fallback = "seq"): string =
+  ## Sanitize a record name for use as an output file name.  Path separators
+  ## and control characters become '_', so the result can never escape the
+  ## output directory; empty / "." / ".." names use `fallback`.
+  result = newStringOfCap(name.len)
+  for c in name:
+    if c in {'/', '\\'} or ord(c) < 32 or ord(c) == 127: result.add('_')
+    else: result.add(c)
+  if result.len == 0 or result == "." or result == "..": result = fallback
 
 proc writeVec(v: seq[float32]; name, chrom, outDir: string; fmt: OutFmt) =
   let path = outDir / name & fmtExt(fmt)
@@ -790,7 +801,7 @@ proc score(
   let minPrev = float32(minPrevalence)
   for inp in inputs:
     for rec in readFQ(inp):
-      let name = rec.name.splitWhitespace()[0]
+      let name = safeSeqName(rec.name.splitWhitespace()[0])
       let s    = rec.sequence
       if minLen > 0 and s.len < minLen:
         logWarn(&"skipping {name} (len={s.len} < --min-len={minLen})"); continue
@@ -902,7 +913,7 @@ proc run(
   let minPrev = float32(minPrevalence)
   for inp in inputs:
     for rec in readFQ(inp):
-      let name = rec.name.splitWhitespace()[0]
+      let name = safeSeqName(rec.name.splitWhitespace()[0])
       tick(&"  {name}  {rec.sequence.len} bp")
       var v = scoreSeq(rec.sequence, gRunMatrices, normalize, met, logScale, minPrev)
       if average > 1: v = movingAvg(v, average)
@@ -1144,6 +1155,14 @@ proc compare(
         fb += floor
         mA.rows[r][c] = cast[uint32](float32(ln(fa / fb)))
     mA.isLogRatio = true
+    # Corpus-A prevalence/provenance does not apply to a log-ratio matrix.
+    # Drop support data so readers cannot report misleading prevalence, and
+    # record both source directories as provenance.
+    mA.supportRows = @[]
+    mA.nRecords    = 0
+    mA.countMode   = cmOccurrences
+    mA.baseCounts  = [0'i64, 0, 0, 0, 0]
+    mA.inputPaths  = @[srcA, srcB]
 
     let outPath = outDir / name & ".imago"
     mA.saveMatrix(outPath)
@@ -1308,7 +1327,7 @@ proc collectWords(m: Matrix; logRatio: bool; minScore: float;
                   minPrev: float; expandRc: bool; matIdx: int = 0): seq[WordRow] =
   let isLR       = m.isLogRatio or logRatio   # flag takes precedence; flag is for v4+
   let norm       = if m.validWindows > 0: float(m.validWindows) else: 1.0
-  let hasSupport = m.supportRows.len > 0 and m.nRecords > 0
+  let hasSupport = not isLR and m.supportRows.len > 0 and m.nRecords > 0
   for r in 0 ..< m.dim:
     for c in 0 ..< m.rows[r].len:
       let raw = m.rows[r][c]
@@ -1340,7 +1359,7 @@ proc collectWords(m: Matrix; logRatio: bool; minScore: float;
 proc words(
     files:     seq[string],
     top:       int    = 0,
-    minScore:  float  = 0.0,
+    minScore:  float  = NegInf,
     minPrev:   float  = 0.0,
     logRatio:  bool   = false,
     expandRc:  bool   = false,
@@ -1357,6 +1376,8 @@ proc words(
   ## For log-ratio matrices produced by 'compare', pass --log-ratio so
   ## that cell values are interpreted as float32 instead of uint32.
   ## Positive log-ratio = enriched in src-a; negative = enriched in src-b.
+  ## --min-score defaults to -inf so negative (src-b enriched) words are
+  ## included by default; raw count matrices are unaffected (counts ≥ 0).
   ##
   ## Files can be individual .imago paths or directories; directories are
   ## expanded to all *.imago files within them.
@@ -1636,15 +1657,21 @@ proc enrich(
       bgMats.add(loadMatrix(bpath))
     logInfo(&"{fgMats.len} pattern pair(s) loaded  fg={fgMats[0].nRecords} seqs  bg={bgMats[0].nRecords} seqs")
 
-  # Decide which counts to use for the test.
-  let hasFgPres = fgMats.len > 0 and fgMats[0].supportRows.len > 0
-  let hasBgPres = bgMats.len > 0 and bgMats[0].supportRows.len > 0
-  let usePresence = presence and hasFgPres and hasBgPres
-  if presence and not hasFgPres:
-    logWarn("Foreground matrices have no presence data; rebuild with --count-mode presence or both.")
-    logWarn("Falling back to occurrence counts + two-proportion z-test.")
-  elif presence and not hasBgPres:
-    logWarn("Background matrices have no presence data; rebuild with --count-mode presence or both.")
+  # Decide which counts to use for the test.  Presence capability must be
+  # uniform across all pattern pairs: pooling Fisher and z-test p-values in a
+  # single BH correction would make padj incomparable, so mixed modes are
+  # rejected rather than silently switching tests per pair.
+  var nWithSup = 0
+  for m in fgMats:
+    if m.supportRows.len > 0: nWithSup.inc
+  for m in bgMats:
+    if m.supportRows.len > 0: nWithSup.inc
+  let nMats = fgMats.len + bgMats.len
+  if presence and nWithSup > 0 and nWithSup < nMats:
+    die("Mixed presence data across matrix pairs (some built with --count-mode presence/both, others occurrences). Rebuild all matrices with a consistent --count-mode.")
+  let usePresence = presence and nWithSup > 0
+  if presence and nWithSup == 0:
+    logWarn("Matrices have no presence data; rebuild with --count-mode presence or both.")
     logWarn("Falling back to occurrence counts + two-proportion z-test.")
 
   # Collect enrichment rows from all patterns.
@@ -1659,8 +1686,10 @@ proc enrich(
     for r in 0 ..< mfg.dim:
       for c in 0 ..< mfg.rows[r].len:
         let fgCnt = int64(
-          if usePresence: mfg.supportRows[r][c]
-          else:           mfg.rows[r][c])
+          if usePresence:
+            if r < mfg.supportRows.len and c < mfg.supportRows[r].len:
+              mfg.supportRows[r][c] else: 0'u32
+          else: mfg.rows[r][c])
         if fgCnt == 0: continue   # skip words absent from the foreground
 
         let bgCnt = int64(
@@ -1802,7 +1831,7 @@ proc matchMotif(
     motif:      string = "",
     top:        int    = 0,
     minCompat:  float  = 0.0,
-    minScore:   float  = 0.0,
+    minScore:   float  = NegInf,
     minPrev:    float  = 0.0,
     logRatio:   bool   = false,
     bothOrient: bool   = true,
@@ -1856,7 +1885,7 @@ proc matchMotif(
     let m = loadMatrix(path)
     let isLR       = m.isLogRatio or logRatio
     let norm       = if m.validWindows > 0: float(m.validWindows) else: 1.0
-    let hasSupport = m.supportRows.len > 0 and m.nRecords > 0
+    let hasSupport = not isLR and m.supportRows.len > 0 and m.nRecords > 0
 
     # Build IUPAC masks for this pattern's defined positions.
     let fwdMasks = parseMotifMasks(motif, m.pat)
