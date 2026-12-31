@@ -29,7 +29,7 @@ imago build [options] input.fa [input2.fa ...]
 | `--maxSeqs`   |    | `0`         | Subsample corpus to N sequences (0 = all) |
 | `--seed`      |    | `0`         | RNG seed for `--max-seqs` (0 = wall clock) |
 | `--patFile` | `-p` | — | Load patterns from file |
-| `--jobs` | `-j` | `0` | Parallel jobs (0 = pool size) |
+| `--jobs` | `-j` | `0` | Max patterns counted concurrently (0 = compile-time pool size; 1 = sequential) |
 | `--verbose` | `-v` | `false` | Log each matrix path |
 
 `--count-mode` controls what is recorded per word:

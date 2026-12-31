@@ -22,7 +22,7 @@ nim c -d:release -o:imago imago.nim
 Expected output:
 
 ```
-imago — spaced-word image vectors for DNA sequences v0.3.0
+imago — spaced-word image vectors for DNA sequences v0.4.2
 Usage:
   imago {SUBCMD}  [sub-command options & parameters]
 where {SUBCMD} is one of:
@@ -94,7 +94,7 @@ imago build test.fa --def 6 --undef 6 --out-dir matrices/ --verbose
 
 ```
 • 10 pattern(s)  strand=single  def=6  undef=6  seqs=3
-• Building 10 pattern(s) in parallel [pool≤8 threads]…
+• Building 10 pattern(s) in parallel [≤8 concurrent]…
 • Done. 10 matrices → matrices/  (6 ms, 0 ms/pattern)
 ```
 
@@ -271,7 +271,7 @@ imago run test.fa \
 
 ```
 • 10 pattern(s)  strand=single  out-fmt=bedgraph  seqs=3
-• Phase 1/2: counting [pool≤8 threads]…
+• Phase 1/2: counting [≤8 concurrent]…
 •   3 sequences counted in 5 ms
 • Phase 2/2: scoring…
 • Done. 11 ms total

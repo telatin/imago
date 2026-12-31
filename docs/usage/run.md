@@ -22,7 +22,7 @@ See [`build`](../build/) for counting options and [`score`](../score/) for scori
 | `--outFmt` | `float` | Output format |
 | `--countMode` | `occurrences` | What to track per word |
 | `--metric` | `abundance` | Metric to write to output vectors |
-| `--jobs` | `0` | Parallel jobs for counting phase |
+| `--jobs` | `0` | Max patterns counted concurrently (0 = compile-time pool size; 1 = sequential) |
 | `--logScale`      | `false`     | Apply log₂(1 + 10⁶ × freq) per pattern before averaging |
 | `--minPrevalence` | `0.0`       | Suppress words rarer than this corpus-record fraction |
 | `--maxSeqs`       | `0`         | Subsample corpus to N sequences |
