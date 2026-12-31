@@ -1,5 +1,5 @@
 ## imago — spaced-word image vectors for DNA sequences
-## v0.4.1
+## v0.4.2
 ##
 ## A modern reimplementation of DNAC (Campagna, 2007).
 ## Spaced-word (gapped pattern) frequency matrices → per-sequence
@@ -30,7 +30,7 @@ func makeEncTable(): array[256, int8] =
 
 const BASE_ENC = makeEncTable()
 
-const IMAGO_VERSION = "0.4.1"
+const IMAGO_VERSION = "0.4.2"
 
 # ══════════════════════════════════════════════════════════════════════
 # Pattern
@@ -713,11 +713,15 @@ proc build(
   let parallel = useJobs != 1 and pats.len > 1
 
   if parallel:
-    logInfo(&"Building {pats.len} pattern(s) in parallel [pool≤{ThreadPoolSize} threads]…")
-    var master = createMaster()
-    master.awaitAll:
-      for pat in pats:
-        master.spawn buildWorker(pat.patString, sm == Double, outDir, ord(cm))
+    logInfo(&"Building {pats.len} pattern(s) in parallel [≤{useJobs} concurrent]…")
+    var i = 0
+    while i < pats.len:
+      let batchEnd = min(i + useJobs, pats.len)
+      var master = createMaster()
+      master.awaitAll:
+        for j in i ..< batchEnd:
+          master.spawn buildWorker(pats[j].patString, sm == Double, outDir, ord(cm))
+      i = batchEnd
   else:
     for pi, pat in pats:
       logInfo(&"[{pi+1}/{pats.len}] {pat.patString}")
@@ -880,12 +884,16 @@ proc run(
 
   gRunMatrices = newSeq[Matrix](pats.len)
 
-  logInfo("Phase 1/2: counting" & (if parallel: &" [pool≤{ThreadPoolSize} threads]" else: "") & "…")
+  logInfo("Phase 1/2: counting" & (if parallel: &" [≤{useJobs} concurrent]" else: "") & "…")
   if parallel:
-    var master = createMaster()
-    master.awaitAll:
-      for i, pat in pats:
-        master.spawn countWorker(i, pat.patString, sm == Double, ord(cm))
+    var i = 0
+    while i < pats.len:
+      let batchEnd = min(i + useJobs, pats.len)
+      var master = createMaster()
+      master.awaitAll:
+        for j in i ..< batchEnd:
+          master.spawn countWorker(j, pats[j].patString, sm == Double, ord(cm))
+      i = batchEnd
   else:
     for i, pat in pats:
       let m = newMatrix(pat, sm, cm)
@@ -2087,7 +2095,7 @@ proc sweep(
     var seen: Table[string, bool]
     var deduped: seq[SweepRow]
     for row in allRows:
-      let key = $row.def & "\t" & row.word
+      let key = $row.def & "\t" & row.word.replace("-", "")
       if key notin seen:
         seen[key] = true
         deduped.add row
